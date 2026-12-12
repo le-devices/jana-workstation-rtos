@@ -32,6 +32,8 @@ DEFAULT_SOURCES = [
     "kernel/mc_sched.c",
     "posix/posix_time.c",
 ]
+DEFAULT_CACHE_DIR = pathlib.Path.home() / ".cache" / "jana-wp"
+PROVER_PRIORITY = ("z3", "cvc5", "cvc4", "alt-ergo")
 
 
 def find_framac() -> str:
@@ -44,6 +46,25 @@ def find_framac() -> str:
     raise RuntimeError("frama-c não encontrado no PATH nem em ~/.local/bin/frama-c")
 
 
+def detect_wp_provers(framac: str) -> list[str]:
+    proc = subprocess.run(
+        [framac, "-wp-list-provers"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        return ["z3"]
+    detected: set[str] = set()
+    for line in (proc.stdout + "\n" + proc.stderr).splitlines():
+        for token in re.findall(r"\(([a-zA-Z0-9_.-]+)\)", line):
+            low = token.lower()
+            if low in PROVER_PRIORITY:
+                detected.add(low)
+    ordered = [p for p in PROVER_PRIORITY if p in detected]
+    return ordered if ordered else ["z3"]
+
+
 def build_wp_cmd(
     framac: str,
     files: list[str],
@@ -51,6 +72,8 @@ def build_wp_cmd(
     par: int,
     split_cnf: int,
     cache_mode: str,
+    cache_dir: pathlib.Path | None = DEFAULT_CACHE_DIR,
+    provers: list[str] | None = None,
     report_json: pathlib.Path | None = None,
     fcts: list[str] | None = None,
     props: list[str] | None = None,
@@ -59,6 +82,7 @@ def build_wp_cmd(
     wp_status: bool = False,
     extra_args: list[str] | None = None,
 ) -> list[str]:
+    prover_list = provers if provers else ["z3"]
     cmd = [
         framac,
         "-wp",
@@ -66,7 +90,7 @@ def build_wp_cmd(
         "Typed+ref",
         "-wp-rte",
         "-wp-prover",
-        "z3",
+        ",".join(prover_list),
         "-wp-timeout",
         str(timeout),
         "-wp-par",
@@ -75,6 +99,9 @@ def build_wp_cmd(
         cache_mode,
         "-cpp-extra-args=-Iinclude",
     ]
+    if cache_mode != "none" and cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cmd.extend(["-wp-cache-dir", str(cache_dir)])
     if split_cnf >= 0:
         cmd.extend(["-wp-split", "-wp-split-cnf", str(split_cnf)])
     if fcts:
@@ -102,6 +129,8 @@ def run_wp_json(
     par: int,
     split_cnf: int,
     cache_mode: str,
+    cache_dir: pathlib.Path | None = DEFAULT_CACHE_DIR,
+    provers: list[str] | None = None,
     fcts: list[str] | None = None,
     props: list[str] | None = None,
     bhvs: list[str] | None = None,
@@ -116,6 +145,8 @@ def run_wp_json(
             par=par,
             split_cnf=split_cnf,
             cache_mode=cache_mode,
+            cache_dir=cache_dir,
+            provers=provers,
             report_json=rep_path,
             fcts=fcts,
             props=props,
@@ -192,6 +223,8 @@ def inspect_failed_goals(
     par: int,
     split_cnf: int,
     cache_mode: str,
+    cache_dir: pathlib.Path | None,
+    provers: list[str] | None,
     max_inspect: int,
 ) -> None:
     failed = [g for g in goals if not g.get("passed")]
@@ -233,6 +266,8 @@ def inspect_failed_goals(
             par=par,
             split_cnf=split_cnf,
             cache_mode=cache_mode,
+            cache_dir=cache_dir,
+            provers=provers,
             fcts=[fct],
             props=[prop_cat],
             bhvs=[bhv] if bhv else None,
@@ -280,6 +315,8 @@ def run_parallel_fcts(
     workers: int,
     split_cnf: int,
     cache_mode: str,
+    cache_dir: pathlib.Path | None = DEFAULT_CACHE_DIR,
+    provers: list[str] | None = None,
 ) -> tuple[list[dict], float]:
     fcts = discover_functions(framac, files)
     t0 = time.monotonic()
@@ -295,6 +332,8 @@ def run_parallel_fcts(
                 par_per_worker,
                 split_cnf,
                 cache_mode,
+                cache_dir,
+                provers,
                 [fct],
             ): fct
             for fct in fcts
@@ -314,10 +353,18 @@ def main() -> int:
     parser.add_argument("--fct", action="append", default=[], help="Filtrar função (pode repetir)")
     parser.add_argument("--prop", action="append", default=[], help="Filtrar propriedade -wp-prop")
     parser.add_argument("--bhv", action="append", default=[], help="Filtrar behavior -wp-bhv")
-    parser.add_argument("--timeout", type=int, default=5, help="Timeout Z3 por goal (s)")
-    parser.add_argument("--par", type=int, default=max(4, os.cpu_count() or 4), help="Processos Z3 paralelos")
+    parser.add_argument("--timeout", type=int, default=20, help="Timeout Z3 por goal (s)")
+    parser.add_argument(
+        "--par",
+        type=int,
+        default=max(4, (os.cpu_count() or 4) // 2),
+        help="Processos de prover paralelos (padrão: núcleos físicos estimados)",
+    )
     parser.add_argument("--split-cnf", type=int, default=4, help="-wp-split-cnf N (-1 desabilita split)")
+    parser.add_argument("--prover", default="auto", help="Provers WP (auto ou lista separada por vírgula)")
     parser.add_argument("--cache", default="update", help="Modo -wp-cache (update/replay/none/rebuild)")
+    parser.add_argument("--cache-dir", default=str(DEFAULT_CACHE_DIR), help="Diretório de cache WP em ext4 nativo")
+    parser.add_argument("--clean", action="store_true", help="Executar prova sem cache (-wp-cache none)")
     parser.add_argument("--slowest", type=int, default=10, help="Mostrar N goals mais lentos")
     parser.add_argument("--inspect-failed", type=int, default=0, metavar="N", help="Imprimir até N VCs falhas")
     parser.add_argument(
@@ -330,6 +377,12 @@ def main() -> int:
     args = parser.parse_args()
 
     framac = find_framac()
+    provers = detect_wp_provers(framac) if args.prover == "auto" else [p.strip() for p in args.prover.split(",") if p.strip()]
+    cache_mode = "none" if args.clean else args.cache
+    cache_dir = pathlib.Path(args.cache_dir).expanduser() if cache_mode != "none" else None
+    cache_info = f"{cache_mode} ({cache_dir})" if cache_dir is not None else "none (uncached)"
+    print(f"[WP-TOOL] Provers: {','.join(provers)} | par={args.par} | cache={cache_info}")
+
     if args.parallel_fcts > 0 and not args.fct and not args.prop and not args.bhv:
         goals, elapsed = run_parallel_fcts(
             framac=framac,
@@ -338,7 +391,9 @@ def main() -> int:
             par_per_worker=max(2, args.par // args.parallel_fcts),
             workers=args.parallel_fcts,
             split_cnf=args.split_cnf,
-            cache_mode=args.cache,
+            cache_mode=cache_mode,
+            cache_dir=cache_dir,
+            provers=provers,
         )
     else:
         goals, elapsed, _ = run_wp_json(
@@ -347,7 +402,9 @@ def main() -> int:
             timeout=args.timeout,
             par=args.par,
             split_cnf=args.split_cnf,
-            cache_mode=args.cache,
+            cache_mode=cache_mode,
+            cache_dir=cache_dir,
+            provers=provers,
             fcts=args.fct or None,
             props=args.prop or None,
             bhvs=args.bhv or None,
@@ -362,7 +419,9 @@ def main() -> int:
             timeout=args.timeout,
             par=args.par,
             split_cnf=args.split_cnf,
-            cache_mode=args.cache,
+            cache_mode=cache_mode,
+            cache_dir=cache_dir,
+            provers=provers,
             max_inspect=args.inspect_failed,
         )
     return rc

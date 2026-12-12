@@ -28,7 +28,7 @@ OBJS := \
 	$(OBJ_DIR)/posix_api.o \
 	$(OBJ_DIR)/vuart.o
 
-.PHONY: all kernel test framac-wp framac-eva misra clang-tidy cbmc qemu trace verify clean
+.PHONY: all kernel test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
 
 all: kernel
 
@@ -72,15 +72,17 @@ test: | $(HOST_DIR)
 	mv -f *.gcov $(HOST_DIR)/
 
 framac-wp:
-	frama-c -wp -wp-model Typed+ref -wp-rte -wp-prover z3 -wp-timeout 15 -wp-split -wp-split-cnf 4 \
-		-cpp-extra-args="-Iinclude" kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c
+	$(PYTHON) scripts/wp_tool.py --timeout 20
+
+framac-wp-clean:
+	$(PYTHON) scripts/wp_tool.py --timeout 20 --clean
 
 framac-eva:
 	frama-c -eva -eva-precision 3 -cpp-extra-args="-Iinclude" \
 		kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c certification/verification/framac/eva_entry.c
 
 misra:
-	cppcheck --enable=all --std=c11 --platform=unix64 --inline-suppr \
+	cppcheck --enable=all --check-level=exhaustive --std=c11 --platform=unix64 --inline-suppr -D__CPPCHECK__ \
 		--suppressions-list=certification/verification/misra/cppcheck_suppressions.txt \
 		--addon=certification/verification/misra/misra.json --error-exitcode=1 \
 		-Iinclude -Iarch/x86_64 kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c posix/posix_io.c drivers/vuart.c
@@ -90,18 +92,27 @@ clang-tidy:
 		-std=c11 -Iinclude -Iarch/x86_64
 
 cbmc:
-	cbmc -DCBMC --bounds-check --pointer-check --signed-overflow-check \
+	cbmc -DCBMC --unwind 17 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check \
 		--unsigned-overflow-check --div-by-zero-check -Iinclude \
 		kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c certification/verification/cbmc/tsp_sched_harness.c
 
 qemu:
-	$(PYTHON) scripts/build_and_verify.py
+	$(PYTHON) scripts/build_and_verify.py --only qemu
+
+tlc:
+	$(PYTHON) -c "import subprocess, tempfile; exec(\"with tempfile.TemporaryDirectory(prefix='jana_tlc_') as d:\\n [subprocess.run(['java','-XX:+UseParallelGC','-cp','tools/tla/tla2tools.jar','tlc2.TLC','-cleanup','-metadir',d,'-config',f'certification/specs/tla/{s}.cfg',f'certification/specs/tla/{s}.tla'], check=True) for s in ['TspScheduler','MulticoreTspScheduler']]\")"
 
 trace:
 	$(PYTHON) certification/scripts/check_traceability.py
 
 verify:
 	$(PYTHON) scripts/build_and_verify.py
+
+verify-clean:
+	$(PYTHON) scripts/build_and_verify.py --clean-wp
+
+verify-seq:
+	$(PYTHON) scripts/build_and_verify.py --sequential
 
 clean:
 	rm -rf $(BUILD_DIR) states

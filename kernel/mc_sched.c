@@ -7,6 +7,8 @@
  */
 #include "jana/mc_sched.h"
 
+#define JANA_CORE_IDX_3 3U
+
 /*@
   requires \valid_read(ccfg);
   requires \valid_read(owners + (0 .. JANA_MAX_PARTITIONS - 1));
@@ -154,7 +156,7 @@ jana_status_t jana_mc_sched_validate_config(const jana_mc_schedule_config_t *cfg
     if ((n_cores > 2U) && (!jana_mc_check_one_core_cfg(cfg, 2U))) {
         return JANA_ERR_INVALID_SCHEDULE;
     }
-    if ((n_cores > 3U) && (!jana_mc_check_one_core_cfg(cfg, 3U))) {
+    if ((n_cores > JANA_CORE_IDX_3) && (!jana_mc_check_one_core_cfg(cfg, JANA_CORE_IDX_3))) {
         return JANA_ERR_INVALID_SCHEDULE;
     }
 
@@ -282,8 +284,8 @@ jana_status_t jana_mc_sched_init(jana_mc_sched_state_t *mc,
         mc->core_states[2U].initialized = false;
     }
 
-    if (n_cores > 3U) {
-        if (jana_mc_init_one_core_checked(mc, cfg, 3U) != JANA_OK) {
+    if (n_cores > JANA_CORE_IDX_3) {
+        if (jana_mc_init_one_core_checked(mc, cfg, JANA_CORE_IDX_3) != JANA_OK) {
             mc->initialized = false;
             return JANA_ERR_INVALID_SCHEDULE;
         }
@@ -292,7 +294,7 @@ jana_status_t jana_mc_sched_init(jana_mc_sched_state_t *mc,
         /*@ assert jana_mc_core_active_owned(mc, 2); */
         /*@ assert jana_mc_core_active_owned(mc, 3); */
     } else {
-        mc->core_states[3U].initialized = false;
+        mc->core_states[JANA_CORE_IDX_3].initialized = false;
     }
 
     /*@ assert mc->num_cores == n_cores; */
@@ -443,7 +445,7 @@ static bool jana_mc_check_all_cores_quiet(const jana_mc_sched_state_t *mc,
     if ((n_cores > 2U) && (!jana_mc_check_one_core_state_quiet(mc, 2U))) {
         return false;
     }
-    if ((n_cores > 3U) && (!jana_mc_check_one_core_state_quiet(mc, 3U))) {
+    if ((n_cores > JANA_CORE_IDX_3) && (!jana_mc_check_one_core_state_quiet(mc, JANA_CORE_IDX_3))) {
         return false;
     }
 
@@ -638,7 +640,7 @@ jana_status_t jana_mc_sched_tick_core(jana_mc_sched_state_t *mc,
         if ((n_cores > 2U) && (!jana_mc_check_one_core_state_quiet(mc, 2U))) {
             return JANA_ERR_NOT_INITIALIZED;
         }
-        if ((n_cores > 3U) && (!jana_mc_check_one_core_state_quiet(mc, 3U))) {
+        if ((n_cores > JANA_CORE_IDX_3) && (!jana_mc_check_one_core_state_quiet(mc, JANA_CORE_IDX_3))) {
             return JANA_ERR_NOT_INITIALIZED;
         }
         return jana_mc_tick_one_core_checked(mc, mc->partition_owner_core, 0U, out_next_partition_id, out_switched);
@@ -651,7 +653,7 @@ jana_status_t jana_mc_sched_tick_core(jana_mc_sched_state_t *mc,
         if ((n_cores > 2U) && (!jana_mc_check_one_core_state_quiet(mc, 2U))) {
             return JANA_ERR_NOT_INITIALIZED;
         }
-        if ((n_cores > 3U) && (!jana_mc_check_one_core_state_quiet(mc, 3U))) {
+        if ((n_cores > JANA_CORE_IDX_3) && (!jana_mc_check_one_core_state_quiet(mc, JANA_CORE_IDX_3))) {
             return JANA_ERR_NOT_INITIALIZED;
         }
         return jana_mc_tick_one_core_checked(mc, mc->partition_owner_core, 1U, out_next_partition_id, out_switched);
@@ -661,7 +663,7 @@ jana_status_t jana_mc_sched_tick_core(jana_mc_sched_state_t *mc,
         return JANA_ERR_NOT_INITIALIZED;
     }
     if (core_id == 2U) {
-        if ((n_cores > 3U) && (!jana_mc_check_one_core_state_quiet(mc, 3U))) {
+        if ((n_cores > JANA_CORE_IDX_3) && (!jana_mc_check_one_core_state_quiet(mc, JANA_CORE_IDX_3))) {
             return JANA_ERR_NOT_INITIALIZED;
         }
         return jana_mc_tick_one_core_checked(mc, mc->partition_owner_core, 2U, out_next_partition_id, out_switched);
@@ -670,7 +672,7 @@ jana_status_t jana_mc_sched_tick_core(jana_mc_sched_state_t *mc,
     if (!jana_mc_check_one_core_state_quiet(mc, 2U)) {
         return JANA_ERR_NOT_INITIALIZED;
     }
-    return jana_mc_tick_one_core_checked(mc, mc->partition_owner_core, 3U, out_next_partition_id, out_switched);
+    return jana_mc_tick_one_core_checked(mc, mc->partition_owner_core, JANA_CORE_IDX_3, out_next_partition_id, out_switched);
 }
 
 jana_status_t jana_mc_sched_get_active_partition(const jana_mc_sched_state_t *mc,
@@ -708,6 +710,6 @@ jana_status_t jana_mc_sched_get_active_partition(const jana_mc_sched_state_t *mc
         *out_partition_id = mc->core_states[2U].active_partition_id;
         return JANA_OK;
     }
-    *out_partition_id = mc->core_states[3U].active_partition_id;
+    *out_partition_id = mc->core_states[JANA_CORE_IDX_3].active_partition_id;
     return JANA_OK;
 }

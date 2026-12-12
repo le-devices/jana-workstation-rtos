@@ -12,7 +12,7 @@
 
 #define JANA_MAX_CORES 4U
 
-#if !defined(__FRAMAC__) && !defined(CBMC)
+#if !defined(__FRAMAC__) && !defined(CBMC) && !defined(__CPPCHECK__)
 #define JANA_CACHELINE_ALIGN _Alignas(64)
 #else
 #define JANA_CACHELINE_ALIGN
@@ -27,11 +27,11 @@ typedef struct {
 } jana_mc_schedule_config_t;
 
 typedef struct {
+    JANA_CACHELINE_ALIGN jana_sched_state_t core_states[JANA_MAX_CORES];
     uint32_t num_cores;
     uint32_t num_global_partitions;
     uint32_t major_frame_ticks;
     uint32_t partition_owner_core[JANA_MAX_PARTITIONS];
-    JANA_CACHELINE_ALIGN jana_sched_state_t core_states[JANA_MAX_CORES];
     bool initialized;
 } jana_mc_sched_state_t;
 

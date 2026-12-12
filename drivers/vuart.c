@@ -16,6 +16,10 @@
 #define JANA_UART_REG_MCR        4U
 #define JANA_UART_REG_LSR        5U
 #define JANA_UART_LSR_THRE       0x20U
+#define JANA_UART_LCR_DLAB       0x80U
+#define JANA_UART_LCR_8N1        0x03U
+#define JANA_UART_FCR_ENABLE_14B 0xC7U
+#define JANA_UART_MCR_DTR_RTS_OUT2 0x0BU
 #define JANA_VUART_TX_MAX_SPINS  100000U
 #define JANA_VUART_PUTS_MAX_LEN  4096U
 #define JANA_U32_MAX_DIGITS      11U
@@ -23,12 +27,12 @@
 jana_status_t jana_vuart_init(void)
 {
     jana_outb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_IER), 0x00U);
-    jana_outb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_LCR), 0x80U);
+    jana_outb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_LCR), JANA_UART_LCR_DLAB);
     jana_outb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_DATA), 0x01U);
     jana_outb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_IER), 0x00U);
-    jana_outb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_LCR), 0x03U);
-    jana_outb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_FCR), 0xC7U);
-    jana_outb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_MCR), 0x0BU);
+    jana_outb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_LCR), JANA_UART_LCR_8N1);
+    jana_outb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_FCR), JANA_UART_FCR_ENABLE_14B);
+    jana_outb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_MCR), JANA_UART_MCR_DTR_RTS_OUT2);
     return JANA_OK;
 }
 
@@ -81,6 +85,9 @@ jana_status_t jana_vuart_puts(const char *str)
 
 jana_status_t jana_vuart_put_u32(uint32_t value)
 {
+    static const char dec_digits[10] = {
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'
+    };
     char digits[JANA_U32_MAX_DIGITS + 1U];
     uint32_t len = 0U;
     uint32_t v = value;
@@ -91,7 +98,7 @@ jana_status_t jana_vuart_put_u32(uint32_t value)
 
     while ((v > 0U) && (len < JANA_U32_MAX_DIGITS)) {
         uint32_t rem = v % 10U;
-        digits[len] = (char)('0' + (char)rem);
+        digits[len] = dec_digits[rem];
         len += 1U;
         v /= 10U;
     }

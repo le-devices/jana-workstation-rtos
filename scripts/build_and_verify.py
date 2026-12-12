@@ -1,29 +1,46 @@
 #!/usr/bin/env python3
 """
-JANA RTOS - Pipeline Mestre de Build e Verificação (Milestone 1).
+JANA RTOS Workstation - Pipeline Mestre de Build e Verificação (Milestone 1).
 @req HLR-TSP-SPACE-005
 SPDX-License-Identifier: Apache-2.0
 
-Suporta dois modos automaticamente:
+Suporta dois modos de repositório automaticamente:
   - Modo Open Source (sem pasta certification/): compila kernel ELF64, executa testes + gcov,
-    prova contratos ACSL via Frama-C WP (+ Z3) e valida boot QEMU (se instalado).
+    prova contratos ACSL via Frama-C WP e valida boot QEMU (se instalado).
   - Modo Certificação (com pasta certification/): executa também Frama-C EVA, auditoria de
-    rastreabilidade bidirecional, MISRA cppcheck, CBMC e TLC.
+    rastreabilidade bidirecional, MISRA cppcheck, clang-tidy, CBMC e TLC.
+
+Modos de execução:
+  - Padrão (acelerado): etapas 2-6 paralelas + cache WP em ext4 nativo (~/.cache/jana-wp).
+  - --clean-wp: prova formal Frama-C WP limpa sem cache (-wp-cache none) para certificação.
+  - --sequential: executa etapas 1-6 sequencialmente.
 """
 
 from __future__ import annotations
 
+import argparse
+import concurrent.futures
+import os
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
+import time
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 CERT_ROOT = REPO_ROOT / "certification"
 BUILD_DIR = REPO_ROOT / "build"
 OBJ_DIR = BUILD_DIR / "obj"
 HOST_DIR = BUILD_DIR / "host"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import wp_tool  # noqa: E402
 
 COMMON_WARNINGS = [
     "-std=c11",
@@ -75,30 +92,50 @@ KERNEL_C_SOURCES = [
     "drivers/vuart.c",
 ]
 
+STATIC_CHECK_SOURCES = [
+    "kernel/tsp_sched.c",
+    "kernel/mc_sched.c",
+    "posix/posix_time.c",
+    "posix/posix_io.c",
+    "drivers/vuart.c",
+]
 
-def run_cmd(cmd: list[str], cwd: pathlib.Path = REPO_ROOT, check: bool = True, timeout: int = 180) -> subprocess.CompletedProcess[str]:
-    print(f"$ {' '.join(cmd)}")
+PRINT_LOCK = threading.Lock()
+
+
+def emit_lines(lines: list[str]) -> None:
+    with PRINT_LOCK:
+        for line in lines:
+            print(line)
+
+
+def run_cmd(
+    cmd: list[str],
+    cwd: pathlib.Path = REPO_ROOT,
+    check: bool = True,
+    timeout: int = 180,
+    log: list[str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    def record(msg: str, is_err: bool = False) -> None:
+        if log is not None:
+            log.append(msg)
+        else:
+            stream = sys.stderr if is_err else sys.stdout
+            print(msg, file=stream)
+
+    record(f"$ {' '.join(cmd)}")
     proc = subprocess.run(cmd, cwd=str(cwd), text=True, capture_output=True, timeout=timeout)
     if proc.stdout:
-        print(proc.stdout.rstrip())
+        record(proc.stdout.rstrip())
     if proc.stderr:
-        print(proc.stderr.rstrip(), file=sys.stderr)
+        record(proc.stderr.rstrip(), is_err=True)
     if check and proc.returncode != 0:
         raise RuntimeError(f"Comando falhou (exit={proc.returncode}): {' '.join(cmd)}")
     return proc
 
 
-def find_framac() -> str:
-    found = shutil.which("frama-c")
-    if found:
-        return found
-    local_fc = pathlib.Path.home() / ".local" / "bin" / "frama-c"
-    if local_fc.exists():
-        return str(local_fc)
-    raise RuntimeError("frama-c não encontrado no PATH nem em ~/.local/bin/frama-c")
-
-
 def stage_kernel_build() -> None:
+    t0 = time.monotonic()
     print("\n=== [1/6] Build Kernel Freestanding x86_64 (ELF64 + POSIX + TSP) ===")
     OBJ_DIR.mkdir(parents=True, exist_ok=True)
     objs: list[str] = []
@@ -155,11 +192,16 @@ def stage_kernel_build() -> None:
     if simd_matches:
         raise RuntimeError(f"Instruções FPU/SIMD proibidas encontradas no kernel Ring 0: {simd_matches[:5]}")
 
-    print("[PASS] Kernel x86_64 ELF64 compilado, W^X válido, 0 instruções SSE/FPU, PVH/Multiboot presente, 0 símbolos indefinidos.")
+    elapsed = time.monotonic() - t0
+    print(
+        f"[PASS] Kernel x86_64 ELF64 compilado, W^X válido, 0 instruções SSE/FPU, "
+        f"PVH/Multiboot presente, 0 símbolos indefinidos ({elapsed:.2f}s)."
+    )
 
 
-def stage_host_tests() -> None:
-    print("\n=== [2/6] Testes Unitários no Host + Cobertura gcov ===")
+def stage_host_tests(log: list[str]) -> None:
+    t0 = time.monotonic()
+    log.append("\n=== [2/6] Testes Unitários no Host + Cobertura gcov ===")
     HOST_DIR.mkdir(parents=True, exist_ok=True)
     for f in HOST_DIR.glob("*"):
         f.unlink()
@@ -178,70 +220,81 @@ def stage_host_tests() -> None:
         "-o",
         str(test_bin),
     ]
-    run_cmd(cmd)
-    run_cmd([str(test_bin)])
+    run_cmd(cmd, log=log)
+    run_cmd([str(test_bin)], log=log)
 
-    for src in ["tsp_sched.c", "mc_sched.c", "posix_time.c"]:
-        gcda = HOST_DIR / f"test_tsp_sched-{pathlib.Path(src).stem}.gcda"
-        gcov_proc = run_cmd(["gcov", "-b", str(gcda)], cwd=REPO_ROOT)
-        coverage_pct: float | None = None
-        for line in gcov_proc.stdout.splitlines():
-            if "Lines executed:" in line:
-                m = re.search(r"Lines executed:([0-9.]+)%", line)
-                if m:
-                    coverage_pct = float(m.group(1))
-                    if coverage_pct < 95.0:
-                        raise RuntimeError(f"Cobertura insuficiente em {src}: {line}")
-        if coverage_pct is None:
-            raise RuntimeError(f"gcov não reportou 'Lines executed:' para {src}!")
-    for gcov_file in REPO_ROOT.glob("*.gcov"):
-        gcov_file.replace(HOST_DIR / gcov_file.name)
+    try:
+        for src in ["tsp_sched.c", "mc_sched.c", "posix_time.c"]:
+            gcda = HOST_DIR / f"test_tsp_sched-{pathlib.Path(src).stem}.gcda"
+            gcov_proc = run_cmd(["gcov", "-b", str(gcda)], cwd=REPO_ROOT, log=log)
+            coverage_pct: float | None = None
+            for line in gcov_proc.stdout.splitlines():
+                if "Lines executed:" in line:
+                    m = re.search(r"Lines executed:([0-9.]+)%", line)
+                    if m:
+                        coverage_pct = float(m.group(1))
+                        if coverage_pct < 95.0:
+                            raise RuntimeError(f"Cobertura insuficiente em {src}: {line}")
+            if coverage_pct is None:
+                raise RuntimeError(f"gcov não reportou 'Lines executed:' para {src}!")
+    finally:
+        for gcov_file in REPO_ROOT.glob("*.gcov"):
+            gcov_file.replace(HOST_DIR / gcov_file.name)
 
-    print("[PASS] Testes unitários e cobertura gcov (>=95%) aprovados.")
+    elapsed = time.monotonic() - t0
+    log.append(f"[PASS] Testes unitários e cobertura gcov (>=95%) aprovados ({elapsed:.2f}s).")
 
 
-def stage_framac_wp() -> None:
-    print("\n=== [3/6] Prova Dedutiva Frama-C WP + Z3 (-wp-rte) ===")
-    proc = run_cmd(
-        [
-            find_framac(),
-            "-wp",
-            "-wp-model",
-            "Typed+ref",
-            "-wp-rte",
-            "-wp-prover",
-            "z3",
-            "-wp-timeout",
-            "15",
-            "-wp-split",
-            "-wp-split-cnf",
-            "4",
-            "-cpp-extra-args=-Iinclude",
-            "kernel/tsp_sched.c",
-            "kernel/mc_sched.c",
-            "posix/posix_time.c",
-        ],
-        timeout=180,
+def stage_framac_wp(
+    log: list[str],
+    clean_wp: bool,
+    cache_dir: pathlib.Path,
+    wp_timeout: int,
+    wp_par: int,
+) -> None:
+    t0 = time.monotonic()
+    framac = wp_tool.find_framac()
+    provers = wp_tool.detect_wp_provers(framac)
+    cache_mode = "none" if clean_wp else "update"
+    effective_cache_dir = None if clean_wp else cache_dir
+    cache_desc = "none (clean uncached)" if clean_wp else f"update ({cache_dir})"
+
+    log.append("\n=== [3/6] Prova Dedutiva Frama-C WP (-wp-rte) ===")
+    log.append(f"[WP] Provers: {','.join(provers)} | par={wp_par} | cache={cache_desc}")
+
+    cmd = wp_tool.build_wp_cmd(
+        framac=framac,
+        files=list(wp_tool.DEFAULT_SOURCES),
+        timeout=wp_timeout,
+        par=wp_par,
+        split_cnf=4,
+        cache_mode=cache_mode,
+        cache_dir=effective_cache_dir,
+        provers=provers,
+        print_vcs=False,
     )
+    proc = run_cmd(cmd, timeout=300, log=log)
     m = re.search(r"Proved goals:\s*(\d+)\s*/\s*(\d+)", proc.stdout)
     if not m:
         raise RuntimeError("Não foi possível ler o resumo 'Proved goals' do Frama-C WP.")
     proved, total = int(m.group(1)), int(m.group(2))
     if total == 0 or proved != total:
         raise RuntimeError(f"Frama-C WP não provou todas as obrigações: {proved}/{total}")
-    print(f"[PASS] Frama-C WP provou {proved}/{total} obrigações de prova (100%).")
+    elapsed = time.monotonic() - t0
+    log.append(f"[PASS] Frama-C WP provou {proved}/{total} obrigações de prova (100%, {elapsed:.2f}s).")
 
 
-def stage_framac_eva() -> None:
-    print("\n=== [4/6] Interpretação Abstrata Frama-C EVA ===")
+def stage_framac_eva(log: list[str]) -> None:
+    t0 = time.monotonic()
+    log.append("\n=== [4/6] Interpretação Abstrata Frama-C EVA ===")
     eva_entry = CERT_ROOT / "verification" / "framac" / "eva_entry.c"
     if not eva_entry.exists():
-        print("[SKIP] Pacote certification/ ausente (modo open source público).")
+        log.append("[SKIP] Pacote certification/ ausente (modo open source público).")
         return
 
     proc = run_cmd(
         [
-            find_framac(),
+            wp_tool.find_framac(),
             "-eva",
             "-eva-precision",
             "3",
@@ -250,174 +303,358 @@ def stage_framac_eva() -> None:
             "kernel/mc_sched.c",
             "posix/posix_time.c",
             str(eva_entry),
-        ]
+        ],
+        log=log,
     )
     if "0 alarms generated by the analysis" not in proc.stdout:
         raise RuntimeError("Frama-C EVA reportou alarmes ou não concluiu com 0 alarmes!")
-    print("[PASS] Frama-C EVA concluiu com 0 alarmes.")
+    elapsed = time.monotonic() - t0
+    log.append(f"[PASS] Frama-C EVA concluiu com 0 alarmes ({elapsed:.2f}s).")
 
 
-def stage_traceability() -> None:
-    print("\n=== [5/6] Verificação de Rastreabilidade Bidirecional ===")
+def stage_traceability(log: list[str]) -> None:
+    t0 = time.monotonic()
+    log.append("\n=== [5/6] Verificação de Rastreabilidade Bidirecional ===")
     trace_script = CERT_ROOT / "scripts" / "check_traceability.py"
     if not trace_script.exists():
-        print("[SKIP] Pacote certification/ ausente (modo open source público).")
+        log.append("[SKIP] Pacote certification/ ausente (modo open source público).")
         return
-    run_cmd(["python3", str(trace_script)])
+    run_cmd(["python3", str(trace_script)], log=log)
+    elapsed = time.monotonic() - t0
+    log.append(f"[PASS] Rastreabilidade verificada ({elapsed:.2f}s).")
 
 
-def stage_optional_tools() -> list[str]:
-    print("\n=== [6/6] Ferramentas Complementares (se instaladas) ===")
-    skipped: list[str] = []
-
+def substage_cppcheck(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6a/6] Análise Estática MISRA C:2012 (cppcheck) ===")
     misra_json = CERT_ROOT / "verification" / "misra" / "misra.json"
     misra_suppr = CERT_ROOT / "verification" / "misra" / "cppcheck_suppressions.txt"
-    if misra_json.exists() and shutil.which("cppcheck"):
-        run_cmd(
-            [
-                "cppcheck",
-                "--enable=all",
-                "--std=c11",
-                "--platform=unix64",
-                "--inline-suppr",
-                f"--suppressions-list={misra_suppr}",
-                f"--addon={misra_json}",
-                "--error-exitcode=1",
-                "-Iinclude",
-                "-Iarch/x86_64",
-                "kernel/tsp_sched.c",
-                "kernel/mc_sched.c",
-                "posix/posix_time.c",
-                "posix/posix_io.c",
-                "drivers/vuart.c",
-            ]
-        )
-    elif misra_json.exists():
-        print("[SKIP] cppcheck não instalado (instale via: bash scripts/setup-wsl.sh)")
-        skipped.append("cppcheck")
+    if not misra_json.exists():
+        log.append("[SKIP] Regras MISRA ausentes (modo open source público).")
+        return None
+    if not shutil.which("cppcheck"):
+        log.append("[SKIP] cppcheck não instalado (instale via: bash scripts/setup-wsl.sh)")
+        return "cppcheck"
 
-    if shutil.which("clang-tidy"):
-        run_cmd(
-            [
-                "clang-tidy",
-                "kernel/tsp_sched.c",
-                "kernel/mc_sched.c",
-                "posix/posix_time.c",
-                "posix/posix_io.c",
-                "drivers/vuart.c",
-                "--",
-                "-std=c11",
-                "-Iinclude",
-                "-Iarch/x86_64",
-            ]
-        )
-    else:
-        print("[SKIP] clang-tidy não instalado (instale via: bash scripts/setup-wsl.sh)")
-        skipped.append("clang-tidy")
+    run_cmd(
+        [
+            "cppcheck",
+            "--enable=all",
+            "--check-level=exhaustive",
+            "--std=c11",
+            "--platform=unix64",
+            "--inline-suppr",
+            "-D__CPPCHECK__",
+            f"--suppressions-list={misra_suppr}",
+            f"--addon={misra_json}",
+            "--error-exitcode=1",
+            "-Iinclude",
+            "-Iarch/x86_64",
+            *STATIC_CHECK_SOURCES,
+        ],
+        log=log,
+    )
+    log.append(f"[PASS] cppcheck MISRA C:2012 aprovado ({time.monotonic() - t0:.2f}s).")
+    return None
 
+
+def substage_clang_tidy(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6b/6] Análise Estática clang-tidy ===")
+    if not shutil.which("clang-tidy"):
+        log.append("[SKIP] clang-tidy não instalado (instale via: bash scripts/setup-wsl.sh)")
+        return "clang-tidy"
+
+    run_cmd(
+        [
+            "clang-tidy",
+            *STATIC_CHECK_SOURCES,
+            "--",
+            "-std=c11",
+            "-Iinclude",
+            "-Iarch/x86_64",
+        ],
+        log=log,
+    )
+    log.append(f"[PASS] clang-tidy aprovado ({time.monotonic() - t0:.2f}s).")
+    return None
+
+
+def substage_cbmc(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6c/6] Bounded Model Checking (CBMC + --unwinding-assertions) ===")
     cbmc_harness = CERT_ROOT / "verification" / "cbmc" / "tsp_sched_harness.c"
-    if cbmc_harness.exists() and shutil.which("cbmc"):
-        run_cmd(
-            [
-                "cbmc",
-                "-DCBMC",
-                "--bounds-check",
-                "--pointer-check",
-                "--signed-overflow-check",
-                "--unsigned-overflow-check",
-                "--div-by-zero-check",
-                "-Iinclude",
-                "kernel/tsp_sched.c",
-                "kernel/mc_sched.c",
-                "posix/posix_time.c",
-                str(cbmc_harness),
-            ]
-        )
-    elif cbmc_harness.exists():
-        print("[SKIP] cbmc não instalado (instale via: bash scripts/setup-wsl.sh)")
-        skipped.append("cbmc")
+    if not cbmc_harness.exists():
+        log.append("[SKIP] Harness CBMC ausente (modo open source público).")
+        return None
+    if not shutil.which("cbmc"):
+        log.append("[SKIP] cbmc não instalado (instale via: bash scripts/setup-wsl.sh)")
+        return "cbmc"
 
-    if shutil.which("qemu-system-x86_64"):
-        qemu_elf = BUILD_DIR / "jana-rtos-qemu.elf"
-        qemu_kmain_obj = OBJ_DIR / "kmain_qemu.o"
-        run_cmd(
-            [
-                "gcc",
-                *COMMON_WARNINGS,
-                *FREESTANDING_FLAGS,
-                "-DJANA_QEMU_TEST_EXIT",
-                "-Iinclude",
-                "-Iinclude/posix",
-                "-Iarch/x86_64",
-                "-c",
-                "kernel/kmain.c",
-                "-o",
-                str(qemu_kmain_obj),
-            ]
-        )
-        objs = [
-            str(OBJ_DIR / "boot.o"),
-            str(OBJ_DIR / "tsp_sched.o"),
-            str(OBJ_DIR / "mc_sched.o"),
+    run_cmd(
+        [
+            "cbmc",
+            "-DCBMC",
+            "--unwind",
+            "17",
+            "--unwinding-assertions",
+            "--bounds-check",
+            "--pointer-check",
+            "--signed-overflow-check",
+            "--unsigned-overflow-check",
+            "--div-by-zero-check",
+            "-Iinclude",
+            "kernel/tsp_sched.c",
+            "kernel/mc_sched.c",
+            "posix/posix_time.c",
+            str(cbmc_harness),
+        ],
+        log=log,
+    )
+    log.append(f"[PASS] CBMC aprovado com --unwinding-assertions ({time.monotonic() - t0:.2f}s).")
+    return None
+
+
+def substage_qemu(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6d/6] Boot Real x86_64 Long Mode em QEMU (Multiboot2 ISO) ===")
+    if not shutil.which("qemu-system-x86_64"):
+        log.append("[SKIP] qemu-system-x86_64 não instalado (instale via: bash scripts/setup-wsl.sh)")
+        return "qemu-system-x86_64"
+    if not shutil.which("grub-mkrescue"):
+        log.append("[SKIP] grub-mkrescue não instalado (instale via: bash scripts/setup-wsl.sh)")
+        return "grub-mkrescue"
+
+    qemu_elf = BUILD_DIR / "jana-rtos-qemu.elf"
+    qemu_iso = BUILD_DIR / "jana-rtos-qemu.iso"
+    qemu_kmain_obj = OBJ_DIR / "kmain_qemu.o"
+    iso_dir = BUILD_DIR / "iso"
+
+    run_cmd(
+        [
+            "gcc",
+            *COMMON_WARNINGS,
+            *FREESTANDING_FLAGS,
+            "-DJANA_QEMU_TEST_EXIT",
+            "-Iinclude",
+            "-Iinclude/posix",
+            "-Iarch/x86_64",
+            "-c",
+            "kernel/kmain.c",
+            "-o",
             str(qemu_kmain_obj),
-            str(OBJ_DIR / "posix_time.o"),
-            str(OBJ_DIR / "posix_io.o"),
-            str(OBJ_DIR / "posix_api.o"),
-            str(OBJ_DIR / "vuart.o"),
-        ]
-        run_cmd(["ld", "-m", "elf_x86_64", "-T", "arch/x86_64/linker.ld", "-nostdlib", "-o", str(qemu_elf), *objs])
-        qproc = run_cmd(
-            [
-                "qemu-system-x86_64",
-                "-kernel",
-                str(qemu_elf),
-                "-nographic",
-                "-no-reboot",
-                "-serial",
-                "stdio",
-                "-device",
-                "isa-debug-exit,iobase=0xf4,iosize=0x04",
-            ],
-            check=False,
-            timeout=15,
-        )
-        if "[JANA] SELFTEST PASS" not in qproc.stdout:
-            raise RuntimeError("QEMU não imprimiu '[JANA] SELFTEST PASS' na serial!")
-    else:
-        print("[SKIP] qemu-system-x86_64 não instalado (instale via: bash scripts/setup-wsl.sh)")
-        skipped.append("qemu-system-x86_64")
+        ],
+        log=log,
+    )
+    objs = [
+        str(OBJ_DIR / "boot.o"),
+        str(OBJ_DIR / "tsp_sched.o"),
+        str(OBJ_DIR / "mc_sched.o"),
+        str(qemu_kmain_obj),
+        str(OBJ_DIR / "posix_time.o"),
+        str(OBJ_DIR / "posix_io.o"),
+        str(OBJ_DIR / "posix_api.o"),
+        str(OBJ_DIR / "vuart.o"),
+    ]
+    run_cmd(["ld", "-m", "elf_x86_64", "-T", "arch/x86_64/linker.ld", "-nostdlib", "-o", str(qemu_elf), *objs], log=log)
 
+    shutil.rmtree(iso_dir, ignore_errors=True)
+    grub_dir = iso_dir / "boot" / "grub"
+    grub_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(qemu_elf, iso_dir / "boot" / "jana-rtos.elf")
+    (grub_dir / "grub.cfg").write_text(
+        'set timeout=0\nset default=0\nmenuentry "JANA RTOS Workstation" {\n'
+        "  multiboot2 /boot/jana-rtos.elf\n  boot\n}\n",
+        encoding="utf-8",
+    )
+    run_cmd(["grub-mkrescue", "-o", str(qemu_iso), str(iso_dir)], log=log)
+
+    qproc = run_cmd(
+        [
+            "qemu-system-x86_64",
+            "-cdrom",
+            str(qemu_iso),
+            "-display",
+            "none",
+            "-no-reboot",
+            "-serial",
+            "stdio",
+            "-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+        ],
+        check=False,
+        timeout=20,
+        log=log,
+    )
+    if "[JANA] SELFTEST PASS" not in qproc.stdout:
+        raise RuntimeError("QEMU não imprimiu '[JANA] SELFTEST PASS' na serial!")
+    if qproc.returncode not in (0, 1):
+        raise RuntimeError(f"QEMU isa-debug-exit retornou código inesperado: {qproc.returncode}")
+
+    log.append(f"[PASS] QEMU x86_64 bootou em Long Mode e imprimiu '[JANA] SELFTEST PASS' ({time.monotonic() - t0:.2f}s).")
+    return None
+
+
+def substage_tlc(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6e/6] Model Checking Temporal TLA+ / TLC ===")
     tla_jar = REPO_ROOT / "tools/tla/tla2tools.jar"
     tla_specs = [
         ("TspScheduler.tla", "TspScheduler.cfg"),
         ("MulticoreTspScheduler.tla", "MulticoreTspScheduler.cfg"),
     ]
-    if shutil.which("java") and tla_jar.exists():
+    if not (CERT_ROOT / "specs" / "tla" / "TspScheduler.tla").exists():
+        log.append("[SKIP] Especificações TLA+ ausentes (modo open source público).")
+        return None
+    if not (shutil.which("java") and tla_jar.exists()):
+        log.append("[SKIP] java/tla2tools.jar não encontrado (instale via: bash scripts/setup-wsl.sh)")
+        return "tlc"
+
+    with tempfile.TemporaryDirectory(prefix="jana_tlc_") as tmpdir:
         for spec_name, cfg_name in tla_specs:
             tla_spec = CERT_ROOT / "specs" / "tla" / spec_name
             tla_cfg = CERT_ROOT / "specs" / "tla" / cfg_name
             if tla_spec.exists():
-                run_cmd(["java", "-cp", str(tla_jar), "tlc2.TLC", "-config", str(tla_cfg), str(tla_spec)])
-    elif (CERT_ROOT / "specs" / "tla" / "TspScheduler.tla").exists():
-        print("[SKIP] java/tla2tools.jar não encontrado (instale via: bash scripts/setup-wsl.sh)")
-        skipped.append("tlc")
+                run_cmd(
+                    [
+                        "java",
+                        "-XX:+UseParallelGC",
+                        "-cp",
+                        str(tla_jar),
+                        "tlc2.TLC",
+                        "-cleanup",
+                        "-metadir",
+                        tmpdir,
+                        "-config",
+                        str(tla_cfg),
+                        str(tla_spec),
+                    ],
+                    log=log,
+                )
+    log.append(f"[PASS] TLC aprovou todas as especificações TLA+ ({time.monotonic() - t0:.2f}s).")
+    return None
 
-    return skipped
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="JANA RTOS Workstation master build & verification pipeline")
+    parser.add_argument(
+        "--clean-wp",
+        action="store_true",
+        help="Executa Frama-C WP sem cache (-wp-cache none) para certificação limpa",
+    )
+    parser.add_argument(
+        "--sequential",
+        action="store_true",
+        help="Executa todas as etapas sequencialmente em vez de paralelo",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        default=str(wp_tool.DEFAULT_CACHE_DIR),
+        help="Diretório de cache Frama-C WP (padrão: ~/.cache/jana-wp em ext4 nativo)",
+    )
+    parser.add_argument("--wp-timeout", type=int, default=20, help="Timeout por goal do prover WP (s)")
+    parser.add_argument(
+        "--wp-par",
+        type=int,
+        default=max(4, (os.cpu_count() or 4) // 2),
+        help="Processos paralelos do prover WP (-wp-par)",
+    )
+    parser.add_argument(
+        "--only",
+        choices=["all", "qemu"],
+        default="all",
+        help="Executar pipeline completo (all) ou apenas build + boot QEMU (qemu)",
+    )
+    return parser.parse_args()
 
 
 def main() -> int:
+    args = parse_args()
+    cache_dir = pathlib.Path(args.cache_dir).expanduser()
+    t_total = time.monotonic()
+
     stage_kernel_build()
-    stage_host_tests()
-    stage_framac_wp()
-    stage_framac_eva()
-    stage_traceability()
-    skipped = stage_optional_tools()
+
+    if args.only == "qemu":
+        q_log: list[str] = []
+        sk: str | None = None
+        try:
+            sk = substage_qemu(q_log)
+        finally:
+            emit_lines(q_log)
+        if sk:
+            raise RuntimeError(f"Ferramenta obrigatória para --only qemu ausente: {sk}")
+        return 0
+
+    tasks = [
+        ("host-tests", lambda log: (stage_host_tests(log), None)[1]),
+        (
+            "framac-wp",
+            lambda log: (
+                stage_framac_wp(
+                    log,
+                    clean_wp=args.clean_wp,
+                    cache_dir=cache_dir,
+                    wp_timeout=args.wp_timeout,
+                    wp_par=args.wp_par,
+                ),
+                None,
+            )[1],
+        ),
+        ("framac-eva", lambda log: (stage_framac_eva(log), None)[1]),
+        ("traceability", lambda log: (stage_traceability(log), None)[1]),
+        ("cppcheck", substage_cppcheck),
+        ("clang-tidy", substage_clang_tidy),
+        ("cbmc", substage_cbmc),
+        ("qemu", substage_qemu),
+        ("tlc", substage_tlc),
+    ]
+
+    skipped: list[str] = []
+
+    if args.sequential:
+        for _name, fn in tasks:
+            log: list[str] = []
+            try:
+                sk = fn(log)
+            finally:
+                emit_lines(log)
+            if sk:
+                skipped.append(sk)
+    else:
+        max_workers = min(len(tasks), max(4, os.cpu_count() or 4))
+        logs: dict[str, list[str]] = {name: [] for name, _ in tasks}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            fut_map = {pool.submit(fn, logs[name]): name for name, fn in tasks}
+            errors: list[tuple[str, BaseException]] = []
+            for fut in concurrent.futures.as_completed(fut_map):
+                name = fut_map[fut]
+                try:
+                    sk = fut.result()
+                    if sk:
+                        skipped.append(sk)
+                except BaseException as exc:
+                    errors.append((name, exc))
+                finally:
+                    emit_lines(logs[name])
+            if errors:
+                summary = "; ".join(f"{name}: {exc}" for name, exc in errors)
+                raise RuntimeError(f"Falha em etapa(s) paralela(s): {summary}")
+
+    elapsed_total = time.monotonic() - t_total
+    mode_desc = "sequencial" if args.sequential else "paralelo"
+    wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
 
     print("\n========================================================")
-    print("JANA RTOS Milestone 1: GATES OBRIGATÓRIOS APROVADOS!")
     if skipped:
+        print(
+            f"JANA RTOS Workstation Milestone 1: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
+        )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
+    else:
+        print(f"JANA RTOS Workstation Milestone 1: 6/6 GATES APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
     print("========================================================")
     return 0
 

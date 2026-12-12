@@ -53,3 +53,9 @@ This file codifies hard-won lessons and non-negotiable architectural invariants 
 - **Brand:** In all documentation, refer to the RTOS strictly as **JANA RTOS Workstation** (`jana_*`, `JANA_*` prefixes in code) — zero `AEGIS` references anywhere in the tree.
 - **Dual-licensing:** Open-source kernel/POSIX/driver/build files at the root remain strictly **Apache-2.0** (`SPDX-License-Identifier: Apache-2.0`). Proprietary/restricted customer certification documentation, TLA+ specs, harnesses, and traceability scripts stay strictly isolated inside `certification/` (`certification/LICENSE-PROPRIETARY.txt`).
 - **Continuous traceability:** Whenever code, requirements, or verification harnesses change, keep `@req`/`@llr` annotations, `certification/docs/05-traceability-matrix.md`, `certification/verification/framac/eva_entry.c`, and `certification/verification/cbmc/tsp_sched_harness.c` synchronized, and verify all gates via `python3 scripts/build_and_verify.py`.
+
+---
+
+## 6. Milestone Execution Discipline (Mandatory Pauses)
+
+- **Always pause between milestones (`faça pausas entre milestones sempre`):** Complete and verify 100% of the current milestone's build, test, formal verification, and certification gates, then stop and report cleanly for user review. Do **NOT** begin implementation of the next milestone without explicit user authorization.
