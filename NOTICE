@@ -1,0 +1,16 @@
+JANA RTOS
+Copyright 2026 JANA RTOS Contributors
+
+This product includes software licensed under the Apache License, Version 2.0.
+
+IMPORTANT LICENSING BOUNDARY:
+The Apache License, Version 2.0 applies ONLY to the JANA RTOS source code,
+headers, drivers, build scripts, and public documentation outside the
+`certification/` directory.
+
+All files inside `certification/` (including DO-178C / DO-333 certification
+plans, high-level/low-level requirements, traceability matrices, formal proof
+artifacts, TLA+ models, CBMC/EVA certification harnesses, and MISRA compliance
+packs) constitute a proprietary Customer Certification Data Package governed
+exclusively by `certification/LICENSE-PROPRIETARY.txt` and are NOT licensed
+under the Apache License, Version 2.0.

@@ -1,0 +1,21 @@
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  clang-analyzer-*,
+  misc-*,
+  readability-braces-around-statements,
+  readability-implicit-bool-conversion,
+  readability-isolate-declaration,
+  readability-magic-numbers,
+  -misc-include-cleaner,
+  -bugprone-easily-swappable-parameters
+WarningsAsErrors: '*'
+HeaderFilterRegex: '^(include|kernel|posix|drivers|arch)/.*'
+CheckOptions:
+  - key: readability-magic-numbers.IgnoredIntegerValues
+    value: '0;1;2;8;10;16;32;64'
+  - key: readability-implicit-bool-conversion.AllowPointerConditions
+    value: 'false'
+  - key: readability-implicit-bool-conversion.AllowIntegerConditions
+    value: 'false'

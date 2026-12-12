@@ -1,0 +1,107 @@
+# JANA RTOS - Makefile (SPDX-License-Identifier: Apache-2.0)
+
+CC          := gcc
+AS          := as
+LD          := ld
+PYTHON      := python3
+
+WARN_FLAGS  := -std=c11 -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wsign-conversion \
+               -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wcast-qual -Wundef -Wvla \
+               -Wdouble-promotion -Wnull-dereference -Wformat=2 -Wstack-usage=1024 -fanalyzer
+
+FREE_FLAGS  := -ffreestanding -nostdlib -mcmodel=small -mno-red-zone -mgeneral-regs-only \
+               -mno-mmx -mno-sse -mno-sse2 -mno-80387 -fno-pie -fno-pic \
+               -fno-stack-protector -fno-strict-aliasing -fno-common -fwrapv-pointer
+
+BUILD_DIR   := build
+OBJ_DIR     := $(BUILD_DIR)/obj
+HOST_DIR    := $(BUILD_DIR)/host
+KERNEL_ELF  := $(BUILD_DIR)/jana-rtos.elf
+
+OBJS := \
+	$(OBJ_DIR)/boot.o \
+	$(OBJ_DIR)/tsp_sched.o \
+	$(OBJ_DIR)/mc_sched.o \
+	$(OBJ_DIR)/kmain.o \
+	$(OBJ_DIR)/posix_time.o \
+	$(OBJ_DIR)/posix_io.o \
+	$(OBJ_DIR)/posix_api.o \
+	$(OBJ_DIR)/vuart.o
+
+.PHONY: all kernel test framac-wp framac-eva misra clang-tidy cbmc qemu trace verify clean
+
+all: kernel
+
+$(OBJ_DIR) $(HOST_DIR):
+	mkdir -p $@
+
+$(OBJ_DIR)/boot.o: arch/x86_64/boot.S | $(OBJ_DIR)
+	$(AS) --64 $< -o $@
+
+$(OBJ_DIR)/tsp_sched.o: kernel/tsp_sched.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/mc_sched.o: kernel/mc_sched.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/kmain.o: kernel/kmain.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/posix_time.o: posix/posix_time.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/posix_io.o: posix/posix_io.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/posix_api.o: posix/posix_api.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/vuart.o: drivers/vuart.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+kernel: $(KERNEL_ELF)
+
+$(KERNEL_ELF): $(OBJS) arch/x86_64/linker.ld
+	$(LD) -m elf_x86_64 -T arch/x86_64/linker.ld -nostdlib -o $@ $(OBJS)
+
+test: | $(HOST_DIR)
+	$(CC) $(WARN_FLAGS) -fprofile-arcs -ftest-coverage -Iinclude \
+		kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c tests/test_tsp_sched.c -o $(HOST_DIR)/test_tsp_sched
+	$(HOST_DIR)/test_tsp_sched
+	gcov -b $(HOST_DIR)/*.gcda
+	mv -f *.gcov $(HOST_DIR)/
+
+framac-wp:
+	frama-c -wp -wp-model Typed+ref -wp-rte -wp-prover z3 -wp-timeout 15 -wp-split -wp-split-cnf 4 \
+		-cpp-extra-args="-Iinclude" kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c
+
+framac-eva:
+	frama-c -eva -eva-precision 3 -cpp-extra-args="-Iinclude" \
+		kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c certification/verification/framac/eva_entry.c
+
+misra:
+	cppcheck --enable=all --std=c11 --platform=unix64 --inline-suppr \
+		--suppressions-list=certification/verification/misra/cppcheck_suppressions.txt \
+		--addon=certification/verification/misra/misra.json --error-exitcode=1 \
+		-Iinclude -Iarch/x86_64 kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c posix/posix_io.c drivers/vuart.c
+
+clang-tidy:
+	clang-tidy kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c posix/posix_io.c drivers/vuart.c -- \
+		-std=c11 -Iinclude -Iarch/x86_64
+
+cbmc:
+	cbmc -DCBMC --bounds-check --pointer-check --signed-overflow-check \
+		--unsigned-overflow-check --div-by-zero-check -Iinclude \
+		kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c certification/verification/cbmc/tsp_sched_harness.c
+
+qemu:
+	$(PYTHON) scripts/build_and_verify.py
+
+trace:
+	$(PYTHON) certification/scripts/check_traceability.py
+
+verify:
+	$(PYTHON) scripts/build_and_verify.py
+
+clean:
+	rm -rf $(BUILD_DIR) states

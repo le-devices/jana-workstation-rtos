@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  JANA RTOS - Referência de Cenário Híbrido para ACRN Configurator (Hybrid Scenario)
+  Rastreabilidade: HLR-SYS-001, HLR-SYS-002, HLR-SYS-005, HLR-IPC-002
+
+  Topologia:
+    - VM0 (PRE_LAUNCHED_VM): JANA RTOS — Núcleos físicos isolados (pCPU 2,3),
+      RAM exclusiva, LAPIC passthrough, vUART0 para console e IVSHMEM hv-land.
+    - VM1 (SERVICE_VM): Linux Workstation — Controla GPU, NVMe, rede e USB,
+      comunicando-se com o JANA RTOS via IVSHMEM (/dev/uioX) e vUART peer.
+  Nota: Os IDs de APIC e endereços base devem ser adaptados ao XML gerado pelo
+  ACRN Board Inspector da placa-mãe Intel alvo.
+-->
+<acrn-config>
+  <hv>
+    <FEATURES>
+      <RDT>
+        <RDT_ENABLED>y</RDT_ENABLED>
+        <CDP_ENABLED>n</CDP_ENABLED>
+        <!-- Intel CAT: CLOS 0 para Linux Service VM, CLOS 1 reservado para JANA RT-VM -->
+        <CLOS_MASK>0x0ff</CLOS_MASK>
+        <CLOS_MASK>0xf00</CLOS_MASK>
+      </RDT>
+      <IVSHMEM>
+        <IVSHMEM_ENABLED>y</IVSHMEM_ENABLED>
+        <IVSHMEM_REGION>
+          <NAME>hv:/jana_ipc_shm</NAME>
+          <IVSHMEM_SIZE>2</IVSHMEM_SIZE>
+          <IVSHMEM_VMS>
+            <IVSHMEM_VM>
+              <VM_NAME>JANA_RTOS</VM_NAME>
+              <VBDF>00:08.0</VBDF>
+            </IVSHMEM_VM>
+            <IVSHMEM_VM>
+              <VM_NAME>ACRN_Service_VM</VM_NAME>
+              <VBDF>00:08.0</VBDF>
+            </IVSHMEM_VM>
+          </IVSHMEM_VMS>
+        </IVSHMEM_REGION>
+      </IVSHMEM>
+    </FEATURES>
+  </hv>
+
+  <vm id="0">
+    <load_order>PRE_LAUNCHED_VM</load_order>
+    <name>JANA_RTOS</name>
+    <vm_type>RTVM</vm_type>
+    <lapic_passthrough>y</lapic_passthrough>
+    <cpu_affinity>
+      <pcpu>
+        <pcpu_id>2</pcpu_id>
+        <real_time_vcpu>y</real_time_vcpu>
+        <clos>1</clos>
+      </pcpu>
+      <pcpu>
+        <pcpu_id>3</pcpu_id>
+        <real_time_vcpu>y</real_time_vcpu>
+        <clos>1</clos>
+      </pcpu>
+    </cpu_affinity>
+    <memory>
+      <hpa_region>
+        <start_hpa>0x100000000</start_hpa>
+        <size_hpa>256</size_hpa>
+      </hpa_region>
+    </memory>
+    <os_config>
+      <name>JANA_RTOS</name>
+      <kern_type>KERNEL_ELF</kern_type>
+      <kern_mod>jana_rtos_mod</kern_mod>
+      <kern_load_addr>0x100000</kern_load_addr>
+      <kern_entry_addr>0x100000</kern_entry_addr>
+    </os_config>
+    <console_vuart id="0">
+      <base>0x3F8</base>
+    </console_vuart>
+    <communication_vuart id="1">
+      <base>0x2F8</base>
+      <target_vm_id>1</target_vm_id>
+      <target_uart_id>1</target_uart_id>
+    </communication_vuart>
+  </vm>
+
+  <vm id="1">
+    <load_order>SERVICE_VM</load_order>
+    <name>ACRN_Service_VM</name>
+    <cpu_affinity>
+      <pcpu>
+        <pcpu_id>0</pcpu_id>
+        <clos>0</clos>
+      </pcpu>
+      <pcpu>
+        <pcpu_id>1</pcpu_id>
+        <clos>0</clos>
+      </pcpu>
+    </cpu_affinity>
+    <communication_vuart id="1">
+      <base>0x2F8</base>
+      <target_vm_id>0</target_vm_id>
+      <target_uart_id>1</target_uart_id>
+    </communication_vuart>
+  </vm>
+</acrn-config>

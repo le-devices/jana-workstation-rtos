@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""
+JANA RTOS - Ferramenta de Diagnóstico e Aceleração de Provas Formais (Frama-C WP + Z3).
+@req HLR-SAFE-002
+SPDX-License-Identifier: Apache-2.0
+
+Recursos:
+  - Execução focada por arquivo/função/propriedade/behavior com -wp-report-json.
+  - Resumo estruturado por função e propriedade (proved, Qed, Z3, timeouts, slowest).
+  - Modo paralelo por função (--parallel-fcts) para acelerar ciclos iterativos de prova.
+  - Inspeção automática de obrigações de prova falhas (--inspect-failed) exibindo VCs exatas.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import concurrent.futures
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_SOURCES = [
+    "kernel/tsp_sched.c",
+    "kernel/mc_sched.c",
+    "posix/posix_time.c",
+]
+
+
+def find_framac() -> str:
+    found = shutil.which("frama-c")
+    if found:
+        return found
+    local_fc = pathlib.Path.home() / ".local" / "bin" / "frama-c"
+    if local_fc.exists():
+        return str(local_fc)
+    raise RuntimeError("frama-c não encontrado no PATH nem em ~/.local/bin/frama-c")
+
+
+def build_wp_cmd(
+    framac: str,
+    files: list[str],
+    timeout: int,
+    par: int,
+    split_cnf: int,
+    cache_mode: str,
+    report_json: pathlib.Path | None = None,
+    fcts: list[str] | None = None,
+    props: list[str] | None = None,
+    bhvs: list[str] | None = None,
+    print_vcs: bool = False,
+    wp_status: bool = False,
+    extra_args: list[str] | None = None,
+) -> list[str]:
+    cmd = [
+        framac,
+        "-wp",
+        "-wp-model",
+        "Typed+ref",
+        "-wp-rte",
+        "-wp-prover",
+        "z3",
+        "-wp-timeout",
+        str(timeout),
+        "-wp-par",
+        str(par),
+        "-wp-cache",
+        cache_mode,
+        "-cpp-extra-args=-Iinclude",
+    ]
+    if split_cnf >= 0:
+        cmd.extend(["-wp-split", "-wp-split-cnf", str(split_cnf)])
+    if fcts:
+        cmd.extend(["-wp-fct", ",".join(fcts)])
+    if props:
+        cmd.extend(["-wp-prop", ",".join(props)])
+    if bhvs:
+        cmd.extend(["-wp-bhv", ",".join(bhvs)])
+    if not print_vcs:
+        cmd.append("-wp-no-print")
+    if wp_status:
+        cmd.append("-wp-status")
+    if report_json is not None:
+        cmd.extend(["-wp-report-json", str(report_json)])
+    if extra_args:
+        cmd.extend(extra_args)
+    cmd.extend(files)
+    return cmd
+
+
+def run_wp_json(
+    framac: str,
+    files: list[str],
+    timeout: int,
+    par: int,
+    split_cnf: int,
+    cache_mode: str,
+    fcts: list[str] | None = None,
+    props: list[str] | None = None,
+    bhvs: list[str] | None = None,
+    extra_args: list[str] | None = None,
+) -> tuple[list[dict], float, subprocess.CompletedProcess[str]]:
+    with tempfile.TemporaryDirectory(prefix="jana_wp_") as tmpdir:
+        rep_path = pathlib.Path(tmpdir) / "report.json"
+        cmd = build_wp_cmd(
+            framac=framac,
+            files=files,
+            timeout=timeout,
+            par=par,
+            split_cnf=split_cnf,
+            cache_mode=cache_mode,
+            report_json=rep_path,
+            fcts=fcts,
+            props=props,
+            bhvs=bhvs,
+            print_vcs=False,
+            extra_args=extra_args,
+        )
+        t0 = time.monotonic()
+        proc = subprocess.run(cmd, cwd=str(REPO_ROOT), text=True, capture_output=True)
+        elapsed = time.monotonic() - t0
+        if not rep_path.exists():
+            raise RuntimeError(
+                f"Frama-C WP não gerou {rep_path} (exit={proc.returncode}):\n"
+                f"{proc.stdout}\n{proc.stderr}"
+            )
+        data = json.loads(rep_path.read_text(encoding="utf-8"))
+        return data, elapsed, proc
+
+
+def summarize_goals(goals: list[dict], elapsed: float, show_slowest: int) -> int:
+    total = len(goals)
+    passed = sum(1 for g in goals if g.get("passed"))
+    failed = [g for g in goals if not g.get("passed")]
+
+    by_fct: dict[str, list[dict]] = collections.defaultdict(list)
+    slowest: list[tuple[float, str, str, str]] = []
+
+    for g in goals:
+        fct = g.get("function") or "<global>"
+        by_fct[fct].append(g)
+        prover_time = 0.0
+        prover_name = "none"
+        for p in g.get("provers", []):
+            prover_time += float(p.get("time", 0.0))
+            if p.get("success"):
+                prover_name = p.get("prover", prover_name)
+        slowest.append((prover_time, fct, g.get("property", ""), g.get("goal", "")))
+
+    print(f"[WP-TOOL] Goals: {passed}/{total} proved | Failed: {len(failed)} | Elapsed: {elapsed:.2f}s")
+    print("\n--- Por Função ---")
+    for fct in sorted(by_fct):
+        f_goals = by_fct[fct]
+        f_pass = sum(1 for g in f_goals if g.get("passed"))
+        f_fail = len(f_goals) - f_pass
+        marker = "OK  " if f_fail == 0 else "FAIL"
+        print(f"  [{marker}] {fct:<42} {f_pass:4d}/{len(f_goals):4d} (fail={f_fail})")
+
+    if failed:
+        print("\n--- Propriedades Não Provadas (agrupadas) ---")
+        by_prop: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)
+        for g in failed:
+            by_prop[(g.get("function") or "<global>", g.get("property") or "<unknown>")].append(g)
+        for (fct, prop), items in sorted(by_prop.items()):
+            verdicts = collections.Counter(i.get("verdict", "?") for i in items)
+            v_str = ", ".join(f"{k}:{v}" for k, v in sorted(verdicts.items()))
+            sample = ", ".join(i.get("goal", "") for i in items[:3])
+            suffix = f" (+{len(items) - 3} more)" if len(items) > 3 else ""
+            print(f"  * {fct} :: {prop} [{len(items)} goals: {v_str}]")
+            print(f"      samples: {sample}{suffix}")
+
+    if show_slowest > 0 and slowest:
+        print(f"\n--- Top {show_slowest} Goals Mais Lentos ---")
+        for t, fct, prop, goal in sorted(slowest, reverse=True)[:show_slowest]:
+            print(f"  {t:6.3f}s | {fct} | {prop} | {goal}")
+
+    return 0 if not failed else 1
+
+
+def inspect_failed_goals(
+    framac: str,
+    files: list[str],
+    goals: list[dict],
+    timeout: int,
+    par: int,
+    split_cnf: int,
+    cache_mode: str,
+    max_inspect: int,
+) -> None:
+    failed = [g for g in goals if not g.get("passed")]
+    if not failed:
+        return
+
+    grouped: dict[tuple[str, str | None, str], list[str]] = collections.defaultdict(list)
+    for g in failed:
+        fct = g.get("function")
+        prop = g.get("property") or ""
+        if not fct or not prop:
+            continue
+        bhv: str | None = None
+        prop_cat = "@ensures"
+        rest = prop[len(fct) + 1 :] if prop.startswith(fct + "_") else prop
+        for cat in ("ensures", "assert", "requires", "assigns", "invariant", "variant", "exits", "terminates"):
+            if rest == cat or rest.startswith(cat + "_"):
+                prop_cat = "@" + cat
+                break
+            marker = "_" + cat
+            idx = rest.find(marker)
+            if idx > 0 and (len(rest) == idx + len(marker) or rest[idx + len(marker)] == "_"):
+                bhv = rest[:idx]
+                prop_cat = "@" + cat
+                break
+        key = (fct, bhv, prop_cat)
+        if prop not in grouped[key]:
+            grouped[key].append(prop)
+
+    print(f"\n=== Inspeção de VCs Falhas (até {max_inspect} goals) ===")
+    shown = 0
+    for (fct, bhv, prop_cat), _props in sorted(grouped.items(), key=lambda kv: (kv[0][0], kv[0][1] or "", kv[0][2])):
+        if shown >= max_inspect:
+            return
+        cmd = build_wp_cmd(
+            framac=framac,
+            files=files,
+            timeout=min(timeout, 2),
+            par=par,
+            split_cnf=split_cnf,
+            cache_mode=cache_mode,
+            fcts=[fct],
+            props=[prop_cat],
+            bhvs=[bhv] if bhv else None,
+            print_vcs=True,
+            wp_status=True,
+        )
+        proc = subprocess.run(cmd, cwd=str(REPO_ROOT), text=True, capture_output=True)
+        blocks = proc.stdout.split("-" * 60)
+        for blk in blocks:
+            if "Prove:" in blk and ("Timeout" in blk or "Unknown" in blk):
+                print("-" * 60)
+                print(blk.strip())
+                shown += 1
+                if shown >= max_inspect:
+                    return
+
+
+def discover_functions(framac: str, files: list[str]) -> list[str]:
+    del framac
+    keywords = {"if", "for", "while", "switch", "else", "do", "sizeof", "return"}
+    fn_re = re.compile(
+        r"^(?:static\s+)?(?:inline\s+)?[a-zA-Z_][a-zA-Z0-9_\s\*]*?\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^;{]*\)\s*\{",
+        re.MULTILINE,
+    )
+    fcts: set[str] = set()
+    for rel in files:
+        p = REPO_ROOT / rel
+        if not p.exists():
+            continue
+        src = p.read_text(encoding="utf-8")
+        src = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
+        src = re.sub(r"//.*", "", src)
+        for m in fn_re.finditer(src):
+            name = m.group(1)
+            if name not in keywords:
+                fcts.add(name)
+    return sorted(fcts)
+
+
+def run_parallel_fcts(
+    framac: str,
+    files: list[str],
+    timeout: int,
+    par_per_worker: int,
+    workers: int,
+    split_cnf: int,
+    cache_mode: str,
+) -> tuple[list[dict], float]:
+    fcts = discover_functions(framac, files)
+    t0 = time.monotonic()
+    all_goals: list[dict] = []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = {
+            pool.submit(
+                run_wp_json,
+                framac,
+                files,
+                timeout,
+                par_per_worker,
+                split_cnf,
+                cache_mode,
+                [fct],
+            ): fct
+            for fct in fcts
+        }
+        for fut in concurrent.futures.as_completed(futs):
+            goals, _, _ = fut.result()
+            all_goals.extend(goals)
+
+    return all_goals, time.monotonic() - t0
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
+    parser = argparse.ArgumentParser(description="Frama-C WP diagnostic & acceleration tool")
+    parser.add_argument("files", nargs="*", default=DEFAULT_SOURCES, help="Arquivos C para analisar")
+    parser.add_argument("--fct", action="append", default=[], help="Filtrar função (pode repetir)")
+    parser.add_argument("--prop", action="append", default=[], help="Filtrar propriedade -wp-prop")
+    parser.add_argument("--bhv", action="append", default=[], help="Filtrar behavior -wp-bhv")
+    parser.add_argument("--timeout", type=int, default=5, help="Timeout Z3 por goal (s)")
+    parser.add_argument("--par", type=int, default=max(4, os.cpu_count() or 4), help="Processos Z3 paralelos")
+    parser.add_argument("--split-cnf", type=int, default=4, help="-wp-split-cnf N (-1 desabilita split)")
+    parser.add_argument("--cache", default="update", help="Modo -wp-cache (update/replay/none/rebuild)")
+    parser.add_argument("--slowest", type=int, default=10, help="Mostrar N goals mais lentos")
+    parser.add_argument("--inspect-failed", type=int, default=0, metavar="N", help="Imprimir até N VCs falhas")
+    parser.add_argument(
+        "--parallel-fcts",
+        type=int,
+        default=0,
+        metavar="WORKERS",
+        help="Executar funções em paralelo com N workers Frama-C",
+    )
+    args = parser.parse_args()
+
+    framac = find_framac()
+    if args.parallel_fcts > 0 and not args.fct and not args.prop and not args.bhv:
+        goals, elapsed = run_parallel_fcts(
+            framac=framac,
+            files=args.files,
+            timeout=args.timeout,
+            par_per_worker=max(2, args.par // args.parallel_fcts),
+            workers=args.parallel_fcts,
+            split_cnf=args.split_cnf,
+            cache_mode=args.cache,
+        )
+    else:
+        goals, elapsed, _ = run_wp_json(
+            framac=framac,
+            files=args.files,
+            timeout=args.timeout,
+            par=args.par,
+            split_cnf=args.split_cnf,
+            cache_mode=args.cache,
+            fcts=args.fct or None,
+            props=args.prop or None,
+            bhvs=args.bhv or None,
+        )
+
+    rc = summarize_goals(goals, elapsed, args.slowest)
+    if args.inspect_failed > 0 and rc != 0:
+        inspect_failed_goals(
+            framac=framac,
+            files=args.files,
+            goals=goals,
+            timeout=args.timeout,
+            par=args.par,
+            split_cnf=args.split_cnf,
+            cache_mode=args.cache,
+            max_inspect=args.inspect_failed,
+        )
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
