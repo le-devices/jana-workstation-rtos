@@ -1,6 +1,6 @@
-# JANA RTOS — Safety-Critical POSIX Time-and-Space Partitioned RTOS
+# JANA RTOS Workstation — Safety-Critical POSIX Time-and-Space Partitioned RTOS
 
-**JANA RTOS** é um **microkernel de separação** (*Separation Microkernel*) RTOS **POSIX Multicore** *freestanding* (**IEEE 1003.1-2017 / IEEE 1003.13 PSE51 + subconjunto determinístico PSE52**, alinhado ao perfil **FACE Safety Base**) para arquitetura **x86_64**, desenvolvido sob metodologia **Spec-Driven Development (SDD)** com foco em certificação **DO-178C DAL-A + DO-333 (Métodos Formais) + CAST-32A / AMC 20-193 (Multicore)** e arquitetura **Time and Space Partitioning (TSP / ARINC 653 Sup. 5)**.
+**JANA RTOS Workstation** é um **microkernel de separação** (*Separation Microkernel*) RTOS **POSIX Multicore** *freestanding* (**IEEE 1003.1-2017 / IEEE 1003.13 PSE51 + subconjunto determinístico PSE52**, alinhado ao perfil **FACE Safety Base**) para arquitetura **x86_64**, desenvolvido sob metodologia **Spec-Driven Development (SDD)** com foco em certificação **DO-178C DAL-A + DO-333 (Métodos Formais) + CAST-32A / AMC 20-193 (Multicore)** e arquitetura **Time and Space Partitioning (TSP / ARINC 653 Sup. 5)**.
 
 ### Pilares Arquiteturais Primários
 - **Microkernel de Separação:** TCB mínima em Ring 0 (escalonamento TSP/multicore, troca de PML4/CR3, roteamento de interrupções/LAPIC, IPC estático por capacidades e *Health Monitor*), com aplicações, serviços e drivers isolados em partições Ring 3.
@@ -15,7 +15,7 @@ O sistema foi projetado para operar como **Pre-launched Real-Time VM** no **ACRN
 
 ## Licenciamento e Fronteira Comercial (Open Source vs. Pacote de Certificação)
 
-O **JANA RTOS** adota separação explícita entre o software *open source* e o pacote comercial de certificação:
+O **JANA RTOS Workstation** adota separação explícita entre o software *open source* e o pacote comercial de certificação:
 
 - **Código-Fonte do RTOS (`Apache-2.0` — `le-devices/jana-workstation-rtos`):** Todo o núcleo, camada POSIX, drivers, boot x86_64, scripts de build, testes de unidade e [docs/README.md](docs/README.md) são licenciados sob **Apache License, Version 2.0** (ver [LICENSE](LICENSE) e [NOTICE](NOTICE)).
 - **Pacote Restrito de Certificação (`le-devices/jana-workstation-certification`, em `certification/`):** Os artefatos para facilitação de certificação de clientes (PSAC, HLR, LLR, RTM, especificação formal TLA+, drivers EVA, harnesses CBMC, regras MISRA e auditoria de rastreabilidade) são mantidos no repositório privado separado `le-devices/jana-workstation-certification` (ignorado pelo `.gitignore` público e clonável em `certification/` por usuários autorizados) sob licença proprietária (`certification/LICENSE-PROPRIETARY.txt`), **não** cobertos pela licença Apache-2.0.
@@ -25,7 +25,7 @@ O **JANA RTOS** adota separação explícita entre o software *open source* e o 
 ## Arquitetura Alvo (ACRN Hybrid Scenario)
 
 - **Hypervisor ACRN**: Isolamento estático de CPUs (*CPU pinning*), RAM dedicada, LAPIC passthrough e Intel CAT (Cache Allocation Technology).
-- **Pre-launched RT-VM (JANA RTOS POSIX)**: Inicializa diretamente no boot via ELF64/Multiboot sem BIOS/UEFI, executando partições temporais determinísticas com interface POSIX para aplicações críticas.
+- **Pre-launched RT-VM (JANA RTOS Workstation POSIX)**: Inicializa diretamente no boot via ELF64/Multiboot sem BIOS/UEFI, executando partições temporais determinísticas com interface POSIX para aplicações críticas.
 - **Service VM (Linux Workstation)**: Controla GPU, rede, NVMe e UI gráfica; troca dados determinísticos com o RTOS via memória compartilhada `ivshmem` (`/dev/uioX` no Linux, exposta como `shm_open`/`mmap`/`mq_*` no RTOS) e console/telemetria via `vUART`.
 
 ---

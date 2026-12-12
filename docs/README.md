@@ -1,8 +1,8 @@
-# Documentação Pública — JANA RTOS
+# Documentação Pública — JANA RTOS Workstation
 
 **SPDX-License-Identifier: Apache-2.0**
 
-O **JANA RTOS** é um microkernel **POSIX Multicore** (*IEEE 1003.1-2017 / IEEE 1003.13 PSE51 + subconjunto determinístico PSE52*, alinhado a **CAST-32A / AMC 20-193**) *freestanding* para **x86_64**, projetado para operar como **Pre-launched Real-Time VM** sobre o **ACRN Hypervisor (Hybrid Scenario)** em conjunto com uma **Service VM Linux Workstation**.
+O **JANA RTOS Workstation** é um microkernel **POSIX Multicore** (*IEEE 1003.1-2017 / IEEE 1003.13 PSE51 + subconjunto determinístico PSE52*, alinhado a **CAST-32A / AMC 20-193**) *freestanding* para **x86_64**, projetado para operar como **Pre-launched Real-Time VM** sobre o **ACRN Hypervisor (Hybrid Scenario)** em conjunto com uma **Service VM Linux Workstation**.
 
 ## Guias Rápidos
 - **Boot e Arquitetura x86_64:** `arch/x86_64/boot.S` inicializa paginação estática (1 GiB em páginas de 2 MiB), habilita `CR0.WP`, entra em *Long Mode* e executa `jana_kmain()`. Compatível com Multiboot1, Multiboot2 e PVH ELF Note (`type=18`).

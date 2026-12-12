@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# JANA RTOS — Engineering, Formal Verification & Build Guardrails
+# JANA RTOS Workstation — Engineering, Formal Verification & Build Guardrails
 
-This file codifies hard-won lessons and non-negotiable architectural invariants for **JANA RTOS** (`x86_64`, POSIX, Multicore TSP) so every agent and developer achieves fast feedback loops **without sacrificing safety, runtime performance, or robustness**.
+This file codifies hard-won lessons and non-negotiable architectural invariants for **JANA RTOS Workstation** (`x86_64`, POSIX, Multicore TSP) so every agent and developer achieves fast feedback loops **without sacrificing safety, runtime performance, or robustness**.
 
 ---
 
@@ -50,6 +50,6 @@ This file codifies hard-won lessons and non-negotiable architectural invariants 
 
 ## 5. Brand, Dual-Licensing & Traceability Boundaries
 
-- **Brand:** Exclusively **JANA RTOS** (`jana_*`, `JANA_*`) — zero `AEGIS` references anywhere in the tree.
+- **Brand:** In all documentation, refer to the RTOS strictly as **JANA RTOS Workstation** (`jana_*`, `JANA_*` prefixes in code) — zero `AEGIS` references anywhere in the tree.
 - **Dual-licensing:** Open-source kernel/POSIX/driver/build files at the root remain strictly **Apache-2.0** (`SPDX-License-Identifier: Apache-2.0`). Proprietary/restricted customer certification documentation, TLA+ specs, harnesses, and traceability scripts stay strictly isolated inside `certification/` (`certification/LICENSE-PROPRIETARY.txt`).
 - **Continuous traceability:** Whenever code, requirements, or verification harnesses change, keep `@req`/`@llr` annotations, `certification/docs/05-traceability-matrix.md`, `certification/verification/framac/eva_entry.c`, and `certification/verification/cbmc/tsp_sched_harness.c` synchronized, and verify all gates via `python3 scripts/build_and_verify.py`.
