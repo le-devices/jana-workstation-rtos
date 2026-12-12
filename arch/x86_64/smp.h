@@ -1,0 +1,71 @@
+/**
+ * @file smp.h
+ * @brief Descritores estáticos SMP por núcleo (alinhados a 64B, TSS64, PML4) e LAPIC ICR.
+ * @req HLR-MC-004, HLR-MC-005, HLR-SYS-003, HLR-SYS-004, HLR-SAFE-001
+ * @llr LLR-SMP-001, LLR-SMP-002
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#ifndef JANA_ARCH_X86_64_SMP_H
+#define JANA_ARCH_X86_64_SMP_H
+
+#include "jana/mc_sched.h"
+
+#define JANA_SMP_STACK_SIZE      4096U
+#define JANA_SMP_TSS_IST_WORDS   14U
+#define JANA_SMP_CACHELINE_MASK  63ULL
+
+#define JANA_LAPIC_BASE_PHYS     0xFEE00000ULL
+#define JANA_LAPIC_REG_ICR_LO    0x300U
+#define JANA_LAPIC_REG_ICR_HI    0x310U
+#define JANA_LAPIC_DELIV_FIXED   0x00000000U
+#define JANA_LAPIC_DELIV_INIT    0x00000500U
+#define JANA_LAPIC_DELIV_SIPI    0x00000600U
+#define JANA_LAPIC_LEVEL_ASSERT  0x00004000U
+#define JANA_LAPIC_TRIG_LEVEL    0x00008000U
+#define JANA_LAPIC_DEST_SHIFT    24U
+#define JANA_LAPIC_MAX_APIC_ID   255U
+#define JANA_LAPIC_MIN_IPI_VEC   0x20U
+
+typedef struct {
+    uint32_t reserved0;
+    uint32_t rsp0_lo;
+    uint32_t rsp0_hi;
+    uint32_t rsp1_lo;
+    uint32_t rsp1_hi;
+    uint32_t rsp2_lo;
+    uint32_t rsp2_hi;
+    uint32_t reserved1;
+    uint32_t reserved2;
+    uint32_t ist_words[JANA_SMP_TSS_IST_WORDS];
+    uint32_t reserved3;
+    uint32_t reserved4;
+    uint16_t reserved5;
+    uint16_t iomap_base;
+} jana_tss64_t;
+
+typedef struct {
+    JANA_CACHELINE_ALIGN uint8_t kernel_stack[JANA_SMP_STACK_SIZE];
+    JANA_CACHELINE_ALIGN jana_tss64_t tss;
+    uint64_t pml4_root_phys;
+    uint32_t core_id;
+    uint32_t apic_id;
+    bool online;
+} jana_per_core_hw_t;
+
+jana_status_t jana_smp_init_cores(uint32_t num_cores, uint64_t bsp_pml4_phys);
+const jana_per_core_hw_t *jana_smp_get_core_hw(uint32_t core_id);
+bool jana_smp_verify_alignment(uint32_t num_cores);
+
+jana_status_t jana_lapic_build_init_icr(uint32_t apic_id,
+                                        uint32_t *out_icr_hi,
+                                        uint32_t *out_icr_lo);
+jana_status_t jana_lapic_build_sipi_icr(uint32_t apic_id,
+                                        uint8_t vector_page,
+                                        uint32_t *out_icr_hi,
+                                        uint32_t *out_icr_lo);
+jana_status_t jana_lapic_build_ipi_icr(uint32_t apic_id,
+                                       uint8_t vector,
+                                       uint32_t *out_icr_hi,
+                                       uint32_t *out_icr_lo);
+
+#endif /* JANA_ARCH_X86_64_SMP_H */

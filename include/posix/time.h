@@ -22,9 +22,14 @@ struct timespec {
 
 #define CLOCK_REALTIME  JANA_CLOCK_REALTIME
 #define CLOCK_MONOTONIC JANA_CLOCK_MONOTONIC
+#define TIMER_ABSTIME   1
 
 int clock_gettime(clockid_t clk_id, struct timespec *tp);
 int clock_getres(clockid_t clk_id, struct timespec *res);
+int clock_nanosleep(clockid_t clk_id,
+                    int flags,
+                    const struct timespec *request,
+                    struct timespec *remain);
 
 int jana_posix_system_clock_init(int64_t tick_period_ns);
 int jana_posix_system_clock_tick(void);

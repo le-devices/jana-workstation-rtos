@@ -19,7 +19,7 @@ This file codifies hard-won lessons and non-negotiable architectural invariants 
 
 - **Isolate before running full suites:** Never iterate on WP proof failures by re-running the uncached multi-file verification suite (2–3+ min). Isolate the failing function immediately with `-wp-fct <func> -wp-timeout 2 -wp-out /tmp/wp_dbg` (or the repository's proof-acceleration script) and inspect the tail of the generated `.smt2` file.
 - **Check for missing bounds / real counterexamples before blaming Z3:** When a goal times out or returns `Unknown`, read the `.smt2` goal first to check whether a missing invariant or bound (e.g., an unbounded index `x` allowing `&arr[x]` to alias a `separated(...)` pointer or sibling struct field) creates a genuine counterexample or unnecessary quantifier search.
-- **Promote only after green isolation:** Only run the full uncached 3-module Frama-C WP gate after every modified function proves 100% in isolation.
+- **Promote only after green isolation:** Only run the full uncached 7-module Frama-C WP gate after every modified function proves 100% in isolation.
 
 ## 2. Compositional ACSL Rules for `Typed+ref` + Z3
 
@@ -46,7 +46,7 @@ This file codifies hard-won lessons and non-negotiable architectural invariants 
   and verify **0 SSE/FPU instructions** (`objdump -d`), valid **W^X** + **PVH note**, and empty `nm -u`.
 - **Header isolation:** Never pass `-Iinclude/posix` to host tests, Frama-C, or CBMC — only to freestanding kernel builds (avoids colliding with host libc / Frama-C headers).
 - **Stack discipline:** Never allocate large structs (`jana_mc_sched_state_t`, `jana_mc_schedule_config_t`) on the stack; use `static` storage to respect `-Wstack-usage=1024 -Werror`.
-- **Coverage & zero dead code:** Maintain >= 95% (target **100%**) `gcov` line coverage across all verified modules (`kernel/tsp_sched.c`, `kernel/mc_sched.c`, `posix/posix_time.c`).
+- **Coverage & zero dead code:** Maintain >= 95% (target **100%**) `gcov` line coverage across all 7 verified modules (`kernel/tsp_sched.c`, `kernel/mc_sched.c`, `kernel/space_part.c`, `kernel/spsc_ring.c`, `posix/posix_time.c`, `posix/posix_pthread.c`, `shell/jana_shell.c`).
 
 ## 5. Brand, Dual-Licensing & Traceability Boundaries
 
@@ -59,3 +59,15 @@ This file codifies hard-won lessons and non-negotiable architectural invariants 
 ## 6. Milestone Execution Discipline (Mandatory Pauses)
 
 - **Always pause between milestones (`faça pausas entre milestones sempre`):** Complete and verify 100% of the current milestone's build, test, formal verification, and certification gates, then stop and report cleanly for user review. Do **NOT** begin implementation of the next milestone without explicit user authorization.
+
+---
+
+## 7. Continuous Improvement & Experience-Driven Engineering (Kaizen)
+
+- **Permanent experience-accumulation rule:** *"Melhoria contínua de processos de desenvolvimento e código gerado com base no acúmulo de experiências com o que deu certo e com o que deu errado ou não tenha ficado muito bom."* Development processes, verification workflows, and generated C/ACSL/TLA+ code MUST continuously improve based on accumulated empirical experience — capturing what worked well, what failed, and what was suboptimal and evolved.
+- **Mandatory consultation before design or code generation:** Before designing architecture, writing formal specifications (`ACSL`/`TLA+`), or generating C, assembly, or verification harness code for any new milestone or feature, engineers and agents MUST read [`docs/LESSONS_LEARNED.md`](docs/LESSONS_LEARNED.md) to replicate proven patterns and avoid known anti-patterns.
+- **Mandatory recording at milestone closure & debugging cycles:** Every milestone closure and every significant verification, proof-debugging, static-analysis, or target-execution cycle MUST record concrete, verified lessons in [`docs/LESSONS_LEARNED.md`](docs/LESSONS_LEARNED.md) organized into:
+  1. **O que deu certo (Padrões a replicar)** — verified patterns in C11, ACSL, TLA+, CBMC, tooling, and x86_64 architecture.
+  2. **O que deu errado (Anti-padrões proibidos)** — observed failures, Z3 timeouts, UB traps, toolchain collisions, and rejected approaches.
+  3. **O que não ficou bom o suficiente e foi evoluído (Melhoria Contínua)** — suboptimal workflows or code structures that evolved into faster, safer, or cleaner engineering practices.
+- **Empirical grounding:** Record only real, observed, and verified engineering lessons tied to actual repository modules, compiler/verifier flags, and `scripts/build_and_verify.py` gates.

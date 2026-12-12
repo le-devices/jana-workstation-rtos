@@ -17,7 +17,7 @@ O sistema foi projetado para operar como **Pre-launched Real-Time VM** no **ACRN
 
 O **JANA RTOS Workstation** adota separação explícita entre o software *open source* e o pacote comercial de certificação:
 
-- **Código-Fonte do RTOS (`Apache-2.0` — `le-devices/jana-workstation-rtos`):** Todo o núcleo, camada POSIX, drivers, boot x86_64, scripts de build, testes de unidade e [docs/README.md](docs/README.md) são licenciados sob **Apache License, Version 2.0** (ver [LICENSE](LICENSE) e [NOTICE](NOTICE)).
+- **Código-Fonte do RTOS (`Apache-2.0` — `le-devices/jana-workstation-rtos`):** Todo o núcleo, camada POSIX, drivers, boot x86_64, scripts de build, testes de unidade, [docs/README.md](docs/README.md) e [docs/LESSONS_LEARNED.md](docs/LESSONS_LEARNED.md) são licenciados sob **Apache License, Version 2.0** (ver [LICENSE](LICENSE) e [NOTICE](NOTICE)).
 - **Pacote Restrito de Certificação (`le-devices/jana-workstation-certification`, em `certification/`):** Os artefatos para facilitação de certificação de clientes (PSAC, HLR, LLR, RTM, especificação formal TLA+, drivers EVA, harnesses CBMC, regras MISRA e auditoria de rastreabilidade) são mantidos no repositório privado separado `le-devices/jana-workstation-certification` (ignorado pelo `.gitignore` público e clonável em `certification/` por usuários autorizados) sob licença proprietária (`certification/LICENSE-PROPRIETARY.txt`), **não** cobertos pela licença Apache-2.0.
 
 ---
@@ -36,22 +36,25 @@ O **JANA RTOS Workstation** adota separação explícita entre o software *open 
 jana-rtos/
 ├── LICENSE                         # Apache License 2.0 (código-fonte do RTOS)
 ├── NOTICE                          # Fronteira explícita excluindo certification/
-├── docs/README.md                  # Documentação pública de arquitetura e uso (Apache-2.0)
+├── docs/
+│   ├── README.md                   # Documentação pública de arquitetura e uso (Apache-2.0)
+│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1+M2: padrões, anti-padrões e evoluções)
 ├── configs/acrn/                   # Referência de cenário híbrido ACRN XML
-├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, vUART, POSIX core)
-├── include/posix/                  # Headers padrão POSIX freestanding (errno.h, time.h, sched.h, unistd.h)
-├── kernel/                         # Núcleo do RTOS (tsp_sched.c e mc_sched.c formalmente verificados, kmain.c)
-├── posix/                          # Camada POSIX determinística formalmente verificada (posix_time.c, posix_io.c, posix_api.c)
-├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH), linker script W^X e I/O
+├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, SPSC, POSIX, Shell)
+├── include/posix/                  # Headers padrão POSIX freestanding (errno.h, time.h, sched.h, unistd.h, pthread.h, semaphore.h)
+├── kernel/                         # Núcleo do RTOS (tsp_sched.c, mc_sched.c, space_part.c, spsc_ring.c verificados, kmain.c)
+├── posix/                          # Camada POSIX determinística formalmente verificada (posix_time.c, posix_pthread.c, posix_io.c, posix_api.c)
+├── shell/                          # Partição isolada de Shell de Manutenção Ring 3 formalmente verificada (jana_shell.c)
+├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH), GDT Ring 3/TSS, HAL WP/NXE/SMEP/SMAP e SMP LAPIC
 ├── drivers/                        # Driver vUART 16550 com polling limitado
 ├── tests/                          # Testes unitários no host + cobertura gcov
-├── scripts/                        # Setup WSL2 e pipeline de build/verificação (build_and_verify.py)
+├── scripts/                        # Setup WSL2 e pipeline de build/verificação (build_and_verify.py, wp_tool.py)
 ├── Makefile                        # Alvos padronizados de build, provas formais e análise estática
 ├── Dockerfile                      # Ambiente reprodutível com todo o toolchain de verificação
 └── certification/                  # [RESTRITO / PROPRIETÁRIO] Pacote de Certificação DO-178C / DO-333 para clientes
     ├── LICENSE-PROPRIETARY.txt
     ├── docs/                       # PSAC, HLR, LLR, Formal Spec, Coding Standard, RTM
-    ├── specs/tla/                  # Especificação formal em TLA+ (TspScheduler.tla / .cfg)
+    ├── specs/tla/                  # Especificações formais em TLA+ (TspScheduler, MulticoreTspScheduler, SpscRing, SpaceIsolation)
     ├── verification/               # Drivers Frama-C EVA, harness CBMC e regras MISRA cppcheck
     └── scripts/                    # Auditoria de rastreabilidade bidirecional (check_traceability.py)
 ```

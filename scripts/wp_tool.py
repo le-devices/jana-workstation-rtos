@@ -30,7 +30,11 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_SOURCES = [
     "kernel/tsp_sched.c",
     "kernel/mc_sched.c",
+    "kernel/space_part.c",
+    "kernel/spsc_ring.c",
     "posix/posix_time.c",
+    "posix/posix_pthread.c",
+    "shell/jana_shell.c",
 ]
 DEFAULT_CACHE_DIR = pathlib.Path.home() / ".cache" / "jana-wp"
 PROVER_PRIORITY = ("z3", "cvc5", "cvc4", "alt-ergo")
@@ -345,6 +349,44 @@ def run_parallel_fcts(
     return all_goals, time.monotonic() - t0
 
 
+def run_per_file(
+    framac: str,
+    files: list[str],
+    timeout: int,
+    par_per_worker: int,
+    workers: int,
+    split_cnf: int,
+    cache_mode: str,
+    cache_dir: pathlib.Path | None = DEFAULT_CACHE_DIR,
+    provers: list[str] | None = None,
+) -> tuple[list[dict], float, dict[str, list[dict]]]:
+    t0 = time.monotonic()
+    all_goals: list[dict] = []
+    by_file: dict[str, list[dict]] = {}
+
+    def verify_file(rel: str) -> tuple[str, list[dict], float]:
+        goals, f_elapsed, _ = run_wp_json(
+            framac=framac,
+            files=[rel],
+            timeout=timeout,
+            par=par_per_worker,
+            split_cnf=split_cnf,
+            cache_mode=cache_mode,
+            cache_dir=cache_dir,
+            provers=provers,
+        )
+        return rel, goals, f_elapsed
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for rel, goals, f_elapsed in pool.map(verify_file, files):
+            passed = sum(1 for g in goals if g.get("passed"))
+            print(f"[WP-MOD] {rel:<24} {passed:4d}/{len(goals):4d} proved ({f_elapsed:.2f}s)")
+            all_goals.extend(goals)
+            by_file[rel] = goals
+
+    return all_goals, time.monotonic() - t0, by_file
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
@@ -374,6 +416,11 @@ def main() -> int:
         metavar="WORKERS",
         help="Executar funções em paralelo com N workers Frama-C",
     )
+    parser.add_argument(
+        "--single-session",
+        action="store_true",
+        help="Forçar todos os arquivos em uma única instância Frama-C (maior consumo de RAM)",
+    )
     args = parser.parse_args()
 
     framac = find_framac()
@@ -383,6 +430,7 @@ def main() -> int:
     cache_info = f"{cache_mode} ({cache_dir})" if cache_dir is not None else "none (uncached)"
     print(f"[WP-TOOL] Provers: {','.join(provers)} | par={args.par} | cache={cache_info}")
 
+    by_file: dict[str, list[dict]] | None = None
     if args.parallel_fcts > 0 and not args.fct and not args.prop and not args.bhv:
         goals, elapsed = run_parallel_fcts(
             framac=framac,
@@ -390,6 +438,19 @@ def main() -> int:
             timeout=args.timeout,
             par_per_worker=max(2, args.par // args.parallel_fcts),
             workers=args.parallel_fcts,
+            split_cnf=args.split_cnf,
+            cache_mode=cache_mode,
+            cache_dir=cache_dir,
+            provers=provers,
+        )
+    elif len(args.files) > 1 and not args.single_session and not args.fct and not args.prop and not args.bhv:
+        file_workers = min(2, len(args.files))
+        goals, elapsed, by_file = run_per_file(
+            framac=framac,
+            files=args.files,
+            timeout=args.timeout,
+            par_per_worker=max(2, args.par // file_workers),
+            workers=file_workers,
             split_cnf=args.split_cnf,
             cache_mode=cache_mode,
             cache_dir=cache_dir,
@@ -412,18 +473,34 @@ def main() -> int:
 
     rc = summarize_goals(goals, elapsed, args.slowest)
     if args.inspect_failed > 0 and rc != 0:
-        inspect_failed_goals(
-            framac=framac,
-            files=args.files,
-            goals=goals,
-            timeout=args.timeout,
-            par=args.par,
-            split_cnf=args.split_cnf,
-            cache_mode=cache_mode,
-            cache_dir=cache_dir,
-            provers=provers,
-            max_inspect=args.inspect_failed,
-        )
+        if by_file is not None:
+            for rel, f_goals in by_file.items():
+                if any(not g.get("passed") for g in f_goals):
+                    inspect_failed_goals(
+                        framac=framac,
+                        files=[rel],
+                        goals=f_goals,
+                        timeout=args.timeout,
+                        par=args.par,
+                        split_cnf=args.split_cnf,
+                        cache_mode=cache_mode,
+                        cache_dir=cache_dir,
+                        provers=provers,
+                        max_inspect=args.inspect_failed,
+                    )
+        else:
+            inspect_failed_goals(
+                framac=framac,
+                files=args.files,
+                goals=goals,
+                timeout=args.timeout,
+                par=args.par,
+                split_cnf=args.split_cnf,
+                cache_mode=cache_mode,
+                cache_dir=cache_dir,
+                provers=provers,
+                max_inspect=args.inspect_failed,
+            )
     return rc
 
 

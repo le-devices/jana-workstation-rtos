@@ -19,7 +19,8 @@ typedef enum {
     JANA_ERR_INVALID_SCHEDULE = 3,
     JANA_ERR_NOT_INITIALIZED = 4,
     JANA_ERR_OVERFLOW = 5,
-    JANA_ERR_TIMEOUT = 6
+    JANA_ERR_TIMEOUT = 6,
+    JANA_ERR_EMPTY = 7
 } jana_status_t;
 
 #endif /* JANA_TYPES_H */

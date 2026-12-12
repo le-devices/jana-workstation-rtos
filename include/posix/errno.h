@@ -15,11 +15,15 @@
 extern int32_t jana_errno_storage;
 
 #define errno     jana_errno_storage
+#define EPERM     JANA_EPERM
+#define ESRCH     JANA_ESRCH
 #define EIO       JANA_EIO
 #define EBADF     JANA_EBADF
 #define EAGAIN    JANA_EAGAIN
 #define ENOMEM    JANA_ENOMEM
+#define EBUSY     JANA_EBUSY
 #define EINVAL    JANA_EINVAL
+#define EDEADLK   JANA_EDEADLK
 #define ENOSYS    JANA_ENOSYS
 #define ETIMEDOUT JANA_ETIMEDOUT
 

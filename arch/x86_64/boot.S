@@ -1,6 +1,6 @@
 /*
  * JANA RTOS - Bootstrap x86_64 Long Mode (Multiboot1 + Multiboot2 + PVH ELF Note)
- * Rastreabilidade: HLR-SYS-001, HLR-TSP-SPACE-001, LLR-BOOT-001, LLR-BOOT-002
+ * Rastreabilidade: HLR-SYS-001, HLR-SYS-006, HLR-TSP-SPACE-001, HLR-TSP-SPACE-003, LLR-BOOT-001, LLR-BOOT-002
  * Desvio MISRA DEV-002: Código assembly isolado para transição de modo x86_64.
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -132,10 +132,15 @@ _start64:
 
 .section .rodata.boot, "a"
 .align 16
+.global gdt64_start
 gdt64_start:
-    .quad 0x0000000000000000        /* Null descriptor */
+    .quad 0x0000000000000000        /* 0x00: Null descriptor */
     .quad 0x00AF9A000000FFFF        /* 0x08: 64-bit Code (Ring 0, RX) */
     .quad 0x00CF92000000FFFF        /* 0x10: 64-bit Data (Ring 0, RW) */
+    .quad 0x00AFFA000000FFFF        /* 0x18: 64-bit Code (Ring 3, RX, DPL=3) */
+    .quad 0x00CFF2000000FFFF        /* 0x20: 64-bit Data (Ring 3, RW, DPL=3) */
+    .quad 0x0000000000000000        /* 0x28: 64-bit TSS descriptor (low 8 bytes) */
+    .quad 0x0000000000000000        /* 0x30: 64-bit TSS descriptor (high 8 bytes) */
 gdt64_end:
 
 gdt64_ptr:
@@ -144,6 +149,7 @@ gdt64_ptr:
 
 .section .boot_tables, "aw", @nobits
 .align 4096
+.global boot_pml4
 boot_pml4:
     .skip 4096
 boot_pdpt:

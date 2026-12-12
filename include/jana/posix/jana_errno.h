@@ -8,13 +8,17 @@
 #ifndef JANA_POSIX_ERRNO_INTERNAL_H
 #define JANA_POSIX_ERRNO_INTERNAL_H
 
-#define JANA_POSIX_OK 0
-#define JANA_EIO      5
-#define JANA_EBADF    9
-#define JANA_EAGAIN   11
-#define JANA_ENOMEM   12
-#define JANA_EINVAL   22
-#define JANA_ENOSYS   38
+#define JANA_POSIX_OK  0
+#define JANA_EPERM     1
+#define JANA_ESRCH     3
+#define JANA_EIO       5
+#define JANA_EBADF     9
+#define JANA_EAGAIN    11
+#define JANA_ENOMEM    12
+#define JANA_EBUSY     16
+#define JANA_EINVAL    22
+#define JANA_EDEADLK   35
+#define JANA_ENOSYS    38
 #define JANA_ETIMEDOUT 110
 
 #endif /* JANA_POSIX_ERRNO_INTERNAL_H */

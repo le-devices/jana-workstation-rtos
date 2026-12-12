@@ -4,6 +4,7 @@ CC          := gcc
 AS          := as
 LD          := ld
 PYTHON      := python3
+FRAMAC      := $(shell command -v frama-c 2>/dev/null || echo /home/andre/.local/bin/frama-c)
 
 WARN_FLAGS  := -std=c11 -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wsign-conversion \
                -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wcast-qual -Wundef -Wvla \
@@ -18,15 +19,35 @@ OBJ_DIR     := $(BUILD_DIR)/obj
 HOST_DIR    := $(BUILD_DIR)/host
 KERNEL_ELF  := $(BUILD_DIR)/jana-rtos.elf
 
+VERIFIED_SRCS := \
+	kernel/tsp_sched.c \
+	kernel/mc_sched.c \
+	kernel/space_part.c \
+	kernel/spsc_ring.c \
+	posix/posix_time.c \
+	posix/posix_pthread.c \
+	shell/jana_shell.c
+
+STATIC_SRCS := \
+	$(VERIFIED_SRCS) \
+	posix/posix_io.c \
+	drivers/vuart.c \
+	arch/x86_64/smp.c
+
 OBJS := \
 	$(OBJ_DIR)/boot.o \
 	$(OBJ_DIR)/tsp_sched.o \
 	$(OBJ_DIR)/mc_sched.o \
+	$(OBJ_DIR)/space_part.o \
+	$(OBJ_DIR)/spsc_ring.o \
 	$(OBJ_DIR)/kmain.o \
 	$(OBJ_DIR)/posix_time.o \
 	$(OBJ_DIR)/posix_io.o \
+	$(OBJ_DIR)/posix_pthread.o \
 	$(OBJ_DIR)/posix_api.o \
-	$(OBJ_DIR)/vuart.o
+	$(OBJ_DIR)/jana_shell.o \
+	$(OBJ_DIR)/vuart.o \
+	$(OBJ_DIR)/smp.o
 
 .PHONY: all kernel test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
 
@@ -44,6 +65,12 @@ $(OBJ_DIR)/tsp_sched.o: kernel/tsp_sched.c | $(OBJ_DIR)
 $(OBJ_DIR)/mc_sched.o: kernel/mc_sched.c | $(OBJ_DIR)
 	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
 
+$(OBJ_DIR)/space_part.o: kernel/space_part.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/spsc_ring.o: kernel/spsc_ring.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
 $(OBJ_DIR)/kmain.o: kernel/kmain.c | $(OBJ_DIR)
 	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
 
@@ -53,10 +80,19 @@ $(OBJ_DIR)/posix_time.o: posix/posix_time.c | $(OBJ_DIR)
 $(OBJ_DIR)/posix_io.o: posix/posix_io.c | $(OBJ_DIR)
 	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
 
+$(OBJ_DIR)/posix_pthread.o: posix/posix_pthread.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
 $(OBJ_DIR)/posix_api.o: posix/posix_api.c | $(OBJ_DIR)
 	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
 
+$(OBJ_DIR)/jana_shell.o: shell/jana_shell.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
 $(OBJ_DIR)/vuart.o: drivers/vuart.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/smp.o: arch/x86_64/smp.c | $(OBJ_DIR)
 	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
 
 kernel: $(KERNEL_ELF)
@@ -65,8 +101,9 @@ $(KERNEL_ELF): $(OBJS) arch/x86_64/linker.ld
 	$(LD) -m elf_x86_64 -T arch/x86_64/linker.ld -nostdlib -o $@ $(OBJS)
 
 test: | $(HOST_DIR)
+	rm -f $(HOST_DIR)/*.gcda $(HOST_DIR)/*.gcno $(HOST_DIR)/*.gcov
 	$(CC) $(WARN_FLAGS) -fprofile-arcs -ftest-coverage -Iinclude \
-		kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c tests/test_tsp_sched.c -o $(HOST_DIR)/test_tsp_sched
+		$(VERIFIED_SRCS) tests/test_tsp_sched.c -o $(HOST_DIR)/test_tsp_sched
 	$(HOST_DIR)/test_tsp_sched
 	gcov -b $(HOST_DIR)/*.gcda
 	mv -f *.gcov $(HOST_DIR)/
@@ -78,29 +115,29 @@ framac-wp-clean:
 	$(PYTHON) scripts/wp_tool.py --timeout 20 --clean
 
 framac-eva:
-	frama-c -eva -eva-precision 3 -cpp-extra-args="-Iinclude" \
-		kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c certification/verification/framac/eva_entry.c
+	$(FRAMAC) -eva -eva-precision 3 -cpp-extra-args="-Iinclude" \
+		$(VERIFIED_SRCS) certification/verification/framac/eva_entry.c
 
 misra:
 	cppcheck --enable=all --check-level=exhaustive --std=c11 --platform=unix64 --inline-suppr -D__CPPCHECK__ \
 		--suppressions-list=certification/verification/misra/cppcheck_suppressions.txt \
 		--addon=certification/verification/misra/misra.json --error-exitcode=1 \
-		-Iinclude -Iarch/x86_64 kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c posix/posix_io.c drivers/vuart.c
+		-Iinclude -Iarch/x86_64 $(STATIC_SRCS)
 
 clang-tidy:
-	clang-tidy kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c posix/posix_io.c drivers/vuart.c -- \
+	clang-tidy $(STATIC_SRCS) -- \
 		-std=c11 -Iinclude -Iarch/x86_64
 
 cbmc:
-	cbmc -DCBMC --unwind 17 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check \
+	cbmc -DCBMC --unwind 25 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check \
 		--unsigned-overflow-check --div-by-zero-check -Iinclude \
-		kernel/tsp_sched.c kernel/mc_sched.c posix/posix_time.c certification/verification/cbmc/tsp_sched_harness.c
+		$(VERIFIED_SRCS) certification/verification/cbmc/tsp_sched_harness.c
 
 qemu:
 	$(PYTHON) scripts/build_and_verify.py --only qemu
 
 tlc:
-	$(PYTHON) -c "import subprocess, tempfile; exec(\"with tempfile.TemporaryDirectory(prefix='jana_tlc_') as d:\\n [subprocess.run(['java','-XX:+UseParallelGC','-cp','tools/tla/tla2tools.jar','tlc2.TLC','-cleanup','-metadir',d,'-config',f'certification/specs/tla/{s}.cfg',f'certification/specs/tla/{s}.tla'], check=True) for s in ['TspScheduler','MulticoreTspScheduler']]\")"
+	$(PYTHON) -c "import subprocess, tempfile; exec(\"with tempfile.TemporaryDirectory(prefix='jana_tlc_') as d:\\n [subprocess.run(['java','-XX:+UseParallelGC','-cp','tools/tla/tla2tools.jar','tlc2.TLC','-cleanup','-metadir',d,'-config',f'certification/specs/tla/{s}.cfg',f'certification/specs/tla/{s}.tla'], check=True) for s in ['TspScheduler','MulticoreTspScheduler','SpscRing','SpaceIsolation']]\")"
 
 trace:
 	$(PYTHON) certification/scripts/check_traceability.py

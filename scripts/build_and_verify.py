@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-JANA RTOS Workstation - Pipeline Mestre de Build e Verificação (Milestone 1).
+JANA RTOS Workstation - Pipeline Mestre de Build e Verificação (Milestone 2).
 @req HLR-TSP-SPACE-005
 SPDX-License-Identifier: Apache-2.0
 
@@ -82,22 +82,42 @@ FREESTANDING_FLAGS = [
     "-fwrapv-pointer",
 ]
 
+VERIFIED_C_SOURCES = [
+    "kernel/tsp_sched.c",
+    "kernel/mc_sched.c",
+    "kernel/space_part.c",
+    "kernel/spsc_ring.c",
+    "posix/posix_time.c",
+    "posix/posix_pthread.c",
+    "shell/jana_shell.c",
+]
+
 KERNEL_C_SOURCES = [
     "kernel/tsp_sched.c",
     "kernel/mc_sched.c",
+    "kernel/space_part.c",
+    "kernel/spsc_ring.c",
     "kernel/kmain.c",
     "posix/posix_time.c",
     "posix/posix_io.c",
+    "posix/posix_pthread.c",
     "posix/posix_api.c",
+    "shell/jana_shell.c",
     "drivers/vuart.c",
+    "arch/x86_64/smp.c",
 ]
 
 STATIC_CHECK_SOURCES = [
     "kernel/tsp_sched.c",
     "kernel/mc_sched.c",
+    "kernel/space_part.c",
+    "kernel/spsc_ring.c",
     "posix/posix_time.c",
     "posix/posix_io.c",
+    "posix/posix_pthread.c",
+    "shell/jana_shell.c",
     "drivers/vuart.c",
+    "arch/x86_64/smp.c",
 ]
 
 PRINT_LOCK = threading.Lock()
@@ -213,9 +233,7 @@ def stage_host_tests(log: list[str]) -> None:
         "-fprofile-arcs",
         "-ftest-coverage",
         "-Iinclude",
-        "kernel/tsp_sched.c",
-        "kernel/mc_sched.c",
-        "posix/posix_time.c",
+        *VERIFIED_C_SOURCES,
         "tests/test_tsp_sched.c",
         "-o",
         str(test_bin),
@@ -224,7 +242,7 @@ def stage_host_tests(log: list[str]) -> None:
     run_cmd([str(test_bin)], log=log)
 
     try:
-        for src in ["tsp_sched.c", "mc_sched.c", "posix_time.c"]:
+        for src in VERIFIED_C_SOURCES:
             gcda = HOST_DIR / f"test_tsp_sched-{pathlib.Path(src).stem}.gcda"
             gcov_proc = run_cmd(["gcov", "-b", str(gcda)], cwd=REPO_ROOT, log=log)
             coverage_pct: float | None = None
@@ -262,26 +280,42 @@ def stage_framac_wp(
     log.append("\n=== [3/6] Prova Dedutiva Frama-C WP (-wp-rte) ===")
     log.append(f"[WP] Provers: {','.join(provers)} | par={wp_par} | cache={cache_desc}")
 
-    cmd = wp_tool.build_wp_cmd(
-        framac=framac,
-        files=list(wp_tool.DEFAULT_SOURCES),
-        timeout=wp_timeout,
-        par=wp_par,
-        split_cnf=4,
-        cache_mode=cache_mode,
-        cache_dir=effective_cache_dir,
-        provers=provers,
-        print_vcs=False,
-    )
-    proc = run_cmd(cmd, timeout=300, log=log)
-    m = re.search(r"Proved goals:\s*(\d+)\s*/\s*(\d+)", proc.stdout)
-    if not m:
-        raise RuntimeError("Não foi possível ler o resumo 'Proved goals' do Frama-C WP.")
-    proved, total = int(m.group(1)), int(m.group(2))
-    if total == 0 or proved != total:
-        raise RuntimeError(f"Frama-C WP não provou todas as obrigações: {proved}/{total}")
+    files = list(wp_tool.DEFAULT_SOURCES)
+    total_proved = 0
+    total_goals = 0
+    par_per_file = max(2, wp_par // 2) if len(files) > 1 else wp_par
+
+    def verify_one(rel: str) -> tuple[str, int, int, list[str]]:
+        f_log: list[str] = []
+        cmd = wp_tool.build_wp_cmd(
+            framac=framac,
+            files=[rel],
+            timeout=wp_timeout,
+            par=par_per_file,
+            split_cnf=4,
+            cache_mode=cache_mode,
+            cache_dir=effective_cache_dir,
+            provers=provers,
+            print_vcs=False,
+        )
+        proc = run_cmd(cmd, timeout=300, log=f_log)
+        m = re.search(r"Proved goals:\s*(\d+)\s*/\s*(\d+)", proc.stdout)
+        if not m:
+            raise RuntimeError(f"Não foi possível ler o resumo 'Proved goals' do Frama-C WP para {rel}.")
+        p_cnt, t_cnt = int(m.group(1)), int(m.group(2))
+        if t_cnt == 0 or p_cnt != t_cnt:
+            raise RuntimeError(f"Frama-C WP não provou todas as obrigações em {rel}: {p_cnt}/{t_cnt}")
+        return rel, p_cnt, t_cnt, f_log
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        for rel, p_cnt, t_cnt, f_log in pool.map(verify_one, files):
+            log.extend(f_log)
+            log.append(f"[WP-MOD] {rel}: {p_cnt}/{t_cnt} proved")
+            total_proved += p_cnt
+            total_goals += t_cnt
+
     elapsed = time.monotonic() - t0
-    log.append(f"[PASS] Frama-C WP provou {proved}/{total} obrigações de prova (100%, {elapsed:.2f}s).")
+    log.append(f"[PASS] Frama-C WP provou {total_proved}/{total_goals} obrigações de prova (100%, {elapsed:.2f}s).")
 
 
 def stage_framac_eva(log: list[str]) -> None:
@@ -299,9 +333,7 @@ def stage_framac_eva(log: list[str]) -> None:
             "-eva-precision",
             "3",
             "-cpp-extra-args=-Iinclude",
-            "kernel/tsp_sched.c",
-            "kernel/mc_sched.c",
-            "posix/posix_time.c",
+            *VERIFIED_C_SOURCES,
             str(eva_entry),
         ],
         log=log,
@@ -396,7 +428,7 @@ def substage_cbmc(log: list[str]) -> str | None:
             "cbmc",
             "-DCBMC",
             "--unwind",
-            "17",
+            "25",
             "--unwinding-assertions",
             "--bounds-check",
             "--pointer-check",
@@ -404,9 +436,7 @@ def substage_cbmc(log: list[str]) -> str | None:
             "--unsigned-overflow-check",
             "--div-by-zero-check",
             "-Iinclude",
-            "kernel/tsp_sched.c",
-            "kernel/mc_sched.c",
-            "posix/posix_time.c",
+            *VERIFIED_C_SOURCES,
             str(cbmc_harness),
         ],
         log=log,
@@ -446,16 +476,12 @@ def substage_qemu(log: list[str]) -> str | None:
         ],
         log=log,
     )
-    objs = [
-        str(OBJ_DIR / "boot.o"),
-        str(OBJ_DIR / "tsp_sched.o"),
-        str(OBJ_DIR / "mc_sched.o"),
-        str(qemu_kmain_obj),
-        str(OBJ_DIR / "posix_time.o"),
-        str(OBJ_DIR / "posix_io.o"),
-        str(OBJ_DIR / "posix_api.o"),
-        str(OBJ_DIR / "vuart.o"),
-    ]
+    objs = [str(OBJ_DIR / "boot.o")]
+    for rel in KERNEL_C_SOURCES:
+        if rel == "kernel/kmain.c":
+            objs.append(str(qemu_kmain_obj))
+        else:
+            objs.append(str(OBJ_DIR / (pathlib.Path(rel).stem + ".o")))
     run_cmd(["ld", "-m", "elf_x86_64", "-T", "arch/x86_64/linker.ld", "-nostdlib", "-o", str(qemu_elf), *objs], log=log)
 
     shutil.rmtree(iso_dir, ignore_errors=True)
@@ -472,6 +498,8 @@ def substage_qemu(log: list[str]) -> str | None:
     qproc = run_cmd(
         [
             "qemu-system-x86_64",
+            "-cpu",
+            "Broadwell",
             "-cdrom",
             str(qemu_iso),
             "-display",
@@ -502,6 +530,8 @@ def substage_tlc(log: list[str]) -> str | None:
     tla_specs = [
         ("TspScheduler.tla", "TspScheduler.cfg"),
         ("MulticoreTspScheduler.tla", "MulticoreTspScheduler.cfg"),
+        ("SpscRing.tla", "SpscRing.cfg"),
+        ("SpaceIsolation.tla", "SpaceIsolation.cfg"),
     ]
     if not (CERT_ROOT / "specs" / "tla" / "TspScheduler.tla").exists():
         log.append("[SKIP] Especificações TLA+ ausentes (modo open source público).")
@@ -648,13 +678,13 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 1: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 2: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
-        print(f"JANA RTOS Workstation Milestone 1: 6/6 GATES APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
+        print(f"JANA RTOS Workstation Milestone 2: 6/6 GATES APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
     print("========================================================")
     return 0
 
