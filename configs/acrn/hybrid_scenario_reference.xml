@@ -1,13 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  JANA RTOS - Referência de Cenário Híbrido para ACRN Configurator (Hybrid Scenario)
-  Rastreabilidade: HLR-SYS-001, HLR-SYS-002, HLR-SYS-005, HLR-IPC-002
+  JANA RTOS Workstation - Referência de Cenário Híbrido para ACRN Configurator (Hybrid Scenario)
+  SPDX-License-Identifier: Apache-2.0
+  Rastreabilidade: HLR-SYS-001, HLR-SYS-002, HLR-SYS-005, HLR-IPC-002, HLR-PWR-002
 
   Topologia:
-    - VM0 (PRE_LAUNCHED_VM): JANA RTOS — Núcleos físicos isolados (pCPU 2,3),
+    - VM0 (PRE_LAUNCHED_VM): JANA RTOS Workstation — Núcleos físicos isolados (pCPU 2,3),
       RAM exclusiva, LAPIC passthrough, vUART0 para console e IVSHMEM hv-land.
     - VM1 (SERVICE_VM): Linux Workstation — Controla GPU, NVMe, rede e USB,
-      comunicando-se com o JANA RTOS via IVSHMEM (/dev/uioX) e vUART peer.
+      comunicando-se com o JANA RTOS Workstation via IVSHMEM (/dev/uioX) e vUART peer.
+    - Política de Energia (HLR-PWR-002): pCPUs dedicadas da RT-VM operam com P-state
+      determinístico fixo (sem DVFS/Turbo não controlado) e teto por núcleo para C-states
+      ociosos limitados por folga temporal (sem package C-states ou flush de cache sob CAT).
   Nota: Os IDs de APIC e endereços base devem ser adaptados ao XML gerado pelo
   ACRN Board Inspector da placa-mãe Intel alvo.
 -->
