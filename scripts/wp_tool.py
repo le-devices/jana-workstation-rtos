@@ -34,6 +34,8 @@ DEFAULT_SOURCES = [
     "kernel/spsc_ring.c",
     "kernel/ivshmem_ipc.c",
     "kernel/slot_loader.c",
+    "kernel/hm.c",
+    "kernel/power_mgr.c",
     "posix/posix_time.c",
     "posix/posix_pthread.c",
     "posix/posix_ipc.c",

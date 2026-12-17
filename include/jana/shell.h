@@ -1,15 +1,17 @@
 /**
  * @file shell.h
- * @brief Partição isolada de Shell de Manutenção/Diagnóstico em Ring 3 (M2+M3, zero heap, mode gate + slots estáticos).
+ * @brief Partição isolada de Shell de Manutenção/Diagnóstico em Ring 3 (M2+M3+M4, zero heap, mode gate + slots estáticos + debug read-only).
  * SPDX-License-Identifier: Apache-2.0
- * @req HLR-SHELL-001, HLR-SHELL-002, HLR-SHELL-003, HLR-SHELL-004, HLR-SHELL-005, HLR-SYS-003, HLR-SAFE-002
- * @llr LLR-SHELL-001, LLR-SHELL-002, LLR-SHELL-003, LLR-SHELL-004
+ * @req HLR-SHELL-001, HLR-SHELL-002, HLR-SHELL-003, HLR-SHELL-004, HLR-SHELL-005, HLR-PWR-003, HLR-SYS-003, HLR-SAFE-002
+ * @llr LLR-SHELL-001, LLR-SHELL-002, LLR-SHELL-003, LLR-SHELL-004, LLR-SHELL-005
  */
 #ifndef JANA_SHELL_H
 #define JANA_SHELL_H
 
+#include "jana/hm.h"
 #include "jana/mc_sched.h"
 #include "jana/posix/jana_time.h"
+#include "jana/power_mgr.h"
 #include "jana/slot_loader.h"
 
 #define JANA_SHELL_LINE_MAX    256U
@@ -27,7 +29,12 @@ typedef enum {
     JANA_SHELL_CMD_SCHED = 6,
     JANA_SHELL_CMD_MODE = 7,
     JANA_SHELL_CMD_APP = 8,
-    JANA_SHELL_CMD_UNKNOWN = 9
+    JANA_SHELL_CMD_MEMMAP = 9,
+    JANA_SHELL_CMD_TRACE = 10,
+    JANA_SHELL_CMD_HM = 11,
+    JANA_SHELL_CMD_IPC = 12,
+    JANA_SHELL_CMD_POWER = 13,
+    JANA_SHELL_CMD_UNKNOWN = 14
 } jana_shell_cmd_id_t;
 
 typedef enum {
@@ -58,23 +65,50 @@ typedef struct {
 
 typedef struct {
     uint64_t core_major_frames[JANA_MAX_CORES];
+    uint64_t part_pml4_phys[JANA_MAX_PARTITIONS];
+    uint64_t part_code_base[JANA_MAX_PARTITIONS];
+    uint64_t part_data_base[JANA_MAX_PARTITIONS];
+    uint64_t pwr_residency_ns[JANA_MAX_CORES];
+    uint64_t trace_last_tick;
     int64_t mono_sec;
     int64_t mono_nsec;
     uint32_t core_active_partition[JANA_MAX_CORES];
     uint32_t slot_states[JANA_MAX_PARTITIONS];
+    uint32_t hm_part_states[JANA_MAX_PARTITIONS];
+    uint32_t hm_part_faults[JANA_MAX_PARTITIONS];
+    uint32_t pwr_core_cstate[JANA_MAX_CORES];
     uint32_t num_cores;
     uint32_t num_partitions;
     uint32_t major_frame_ticks;
     uint32_t op_mode;
     uint32_t ivshmem_peer_id;
+    uint32_t ipc_cap_count;
+    uint32_t ipc_rtos_to_linux_cnt;
+    uint32_t ipc_linux_to_rtos_cnt;
+    uint32_t trace_total;
+    uint32_t trace_count;
+    uint32_t trace_last_part;
+    uint32_t trace_last_fault;
+    uint32_t trace_last_action;
+    uint32_t hm_hb_state;
+    uint32_t pwr_max_cstate;
+    uint32_t pwr_pstate_ratio;
     bool space_isolation_active;
     bool nxe_enabled;
     bool smep_enabled;
     bool smap_enabled;
     bool ivshmem_present;
     bool ivshmem_ipc_ready;
+    bool hm_safe_mode;
+    bool pwr_cat_active;
+    bool pwr_pstate_locked;
     uint8_t reserved0;
     uint8_t reserved1;
+    uint8_t reserved2;
+    uint8_t reserved3;
+    uint8_t reserved4;
+    uint8_t reserved5;
+    uint8_t reserved6;
 } jana_shell_telemetry_t;
 
 /*@
@@ -94,6 +128,9 @@ typedef struct {
     (1 <= t->num_partitions <= JANA_MAX_PARTITIONS) &&
     (1 <= t->major_frame_ticks <= UINT32_MAX) &&
     jana_slot_valid_mode(t->op_mode) &&
+    (t->trace_count <= JANA_TRACE_SLOTS) &&
+    (t->hm_hb_state < JANA_HB_MAX_STATES) &&
+    (t->pwr_max_cstate < JANA_PWR_MAX_STATES) &&
     (t->mono_sec >= 0) &&
     (0 <= t->mono_nsec < JANA_NSEC_PER_SEC);
 */

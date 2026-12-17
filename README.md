@@ -39,14 +39,14 @@ jana-rtos/
 ├── NOTICE                          # Fronteira explícita excluindo certification/
 ├── docs/
 │   ├── README.md                   # Documentação pública de arquitetura e uso (Apache-2.0)
-│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1+M2+M3: padrões, anti-padrões e evoluções)
+│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1+M2+M3+M4: padrões, anti-padrões e evoluções)
 ├── configs/acrn/                   # Referência de cenário híbrido ACRN XML
-├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, IVSHMEM, Slot Loader, POSIX, Shell)
+├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, HM, Power, IVSHMEM, Slot Loader, POSIX, Shell)
 ├── include/posix/                  # Headers padrão POSIX freestanding (errno.h, fcntl.h, mqueue.h, sys/mman.h, time.h, sched.h, unistd.h, pthread.h, semaphore.h)
-├── kernel/                         # Núcleo do RTOS (tsp_sched.c, mc_sched.c, space_part.c, spsc_ring.c, ivshmem_ipc.c, slot_loader.c verificados, kmain.c)
+├── kernel/                         # Núcleo do RTOS (tsp_sched.c, mc_sched.c, space_part.c, spsc_ring.c, ivshmem_ipc.c, slot_loader.c, hm.c, power_mgr.c verificados, kmain.c)
 ├── posix/                          # Camada POSIX determinística formalmente verificada (posix_time.c, posix_pthread.c, posix_ipc.c, posix_io.c, posix_api.c)
 ├── shell/                          # Partição isolada de Shell de Manutenção Ring 3 formalmente verificada (jana_shell.c)
-├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH), GDT Ring 3/TSS, HAL WP/NXE/SMEP/SMAP e SMP LAPIC
+├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH), GDT/TSS64 graváveis por núcleo, IDT 256 entradas (isr.S/idt.c), HAL WP/NXE/SMEP/SMAP/HLT e SMP LAPIC
 ├── drivers/                        # Drivers vUART 16550 e PCI IVSHMEM hv-land (vuart.c, ivshmem.c)
 ├── tests/                          # Testes unitários no host + cobertura gcov
 ├── scripts/                        # Setup WSL2 e pipeline de build/verificação (build_and_verify.py, wp_tool.py)
@@ -54,8 +54,8 @@ jana-rtos/
 ├── Dockerfile                      # Ambiente reprodutível com todo o toolchain de verificação
 └── certification/                  # [RESTRITO / PROPRIETÁRIO] Pacote de Certificação DO-178C / DO-333 para clientes
     ├── LICENSE-PROPRIETETARY.txt
-    ├── docs/                       # PSAC, HLR, LLR, Formal Spec, Coding Standard, RTM
-    ├── specs/tla/                  # Especificações formais em TLA+ (TspScheduler, MulticoreTspScheduler, SpscRing, SpaceIsolation, IvshmemIpc, SlotLifecycle)
+    ├── docs/                       # PSAC, HLR, LLR, Formal Spec, Coding Standard, RTM, Análise Estática WCET
+    ├── specs/tla/                  # Especificações formais em TLA+ (TspScheduler, MulticoreTspScheduler, SpscRing, SpaceIsolation, IvshmemIpc, SlotLifecycle, HealthMonitor, PowerManager)
     ├── verification/               # Drivers Frama-C EVA, harness CBMC e regras MISRA cppcheck
     └── scripts/                    # Auditoria de rastreabilidade bidirecional (check_traceability.py)
 ```

@@ -26,6 +26,8 @@ VERIFIED_SRCS := \
 	kernel/spsc_ring.c \
 	kernel/ivshmem_ipc.c \
 	kernel/slot_loader.c \
+	kernel/hm.c \
+	kernel/power_mgr.c \
 	posix/posix_time.c \
 	posix/posix_pthread.c \
 	posix/posix_ipc.c \
@@ -36,16 +38,20 @@ STATIC_SRCS := \
 	posix/posix_io.c \
 	drivers/vuart.c \
 	drivers/ivshmem.c \
-	arch/x86_64/smp.c
+	arch/x86_64/smp.c \
+	arch/x86_64/idt.c
 
 OBJS := \
 	$(OBJ_DIR)/boot.o \
+	$(OBJ_DIR)/isr.o \
 	$(OBJ_DIR)/tsp_sched.o \
 	$(OBJ_DIR)/mc_sched.o \
 	$(OBJ_DIR)/space_part.o \
 	$(OBJ_DIR)/spsc_ring.o \
 	$(OBJ_DIR)/ivshmem_ipc.o \
 	$(OBJ_DIR)/slot_loader.o \
+	$(OBJ_DIR)/hm.o \
+	$(OBJ_DIR)/power_mgr.o \
 	$(OBJ_DIR)/kmain.o \
 	$(OBJ_DIR)/posix_time.o \
 	$(OBJ_DIR)/posix_io.o \
@@ -55,7 +61,8 @@ OBJS := \
 	$(OBJ_DIR)/jana_shell.o \
 	$(OBJ_DIR)/vuart.o \
 	$(OBJ_DIR)/ivshmem.o \
-	$(OBJ_DIR)/smp.o
+	$(OBJ_DIR)/smp.o \
+	$(OBJ_DIR)/idt.o
 
 .PHONY: all kernel test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
 
@@ -65,6 +72,9 @@ $(OBJ_DIR) $(HOST_DIR):
 	mkdir -p $@
 
 $(OBJ_DIR)/boot.o: arch/x86_64/boot.S | $(OBJ_DIR)
+	$(AS) --64 $< -o $@
+
+$(OBJ_DIR)/isr.o: arch/x86_64/isr.S | $(OBJ_DIR)
 	$(AS) --64 $< -o $@
 
 $(OBJ_DIR)/tsp_sched.o: kernel/tsp_sched.c | $(OBJ_DIR)
@@ -83,6 +93,12 @@ $(OBJ_DIR)/ivshmem_ipc.o: kernel/ivshmem_ipc.c | $(OBJ_DIR)
 	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
 
 $(OBJ_DIR)/slot_loader.o: kernel/slot_loader.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/hm.o: kernel/hm.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/power_mgr.o: kernel/power_mgr.c | $(OBJ_DIR)
 	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
 
 $(OBJ_DIR)/kmain.o: kernel/kmain.c | $(OBJ_DIR)
@@ -113,6 +129,9 @@ $(OBJ_DIR)/ivshmem.o: drivers/ivshmem.c | $(OBJ_DIR)
 	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
 
 $(OBJ_DIR)/smp.o: arch/x86_64/smp.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/idt.o: arch/x86_64/idt.c | $(OBJ_DIR)
 	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
 
 kernel: $(KERNEL_ELF)
@@ -157,7 +176,7 @@ qemu:
 	$(PYTHON) scripts/build_and_verify.py --only qemu
 
 tlc:
-	$(PYTHON) -c "import subprocess, tempfile; exec(\"with tempfile.TemporaryDirectory(prefix='jana_tlc_') as d:\\n [subprocess.run(['java','-XX:+UseParallelGC','-cp','tools/tla/tla2tools.jar','tlc2.TLC','-cleanup','-metadir',d,'-config',f'certification/specs/tla/{s}.cfg',f'certification/specs/tla/{s}.tla'], check=True) for s in ['TspScheduler','MulticoreTspScheduler','SpscRing','SpaceIsolation','IvshmemIpc','SlotLifecycle']]\")"
+	$(PYTHON) -c "import subprocess, tempfile; exec(\"with tempfile.TemporaryDirectory(prefix='jana_tlc_') as d:\\n [subprocess.run(['java','-XX:+UseParallelGC','-cp','tools/tla/tla2tools.jar','tlc2.TLC','-cleanup','-metadir',d,'-config',f'certification/specs/tla/{s}.cfg',f'certification/specs/tla/{s}.tla'], check=True) for s in ['TspScheduler','MulticoreTspScheduler','SpscRing','SpaceIsolation','IvshmemIpc','SlotLifecycle','HealthMonitor','PowerManager']]\")"
 
 trace:
 	$(PYTHON) certification/scripts/check_traceability.py

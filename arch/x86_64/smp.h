@@ -1,7 +1,7 @@
 /**
  * @file smp.h
- * @brief Descritores estáticos SMP por núcleo (alinhados a 64B, TSS64, PML4) e LAPIC ICR.
- * @req HLR-MC-004, HLR-MC-005, HLR-SYS-003, HLR-SYS-004, HLR-SAFE-001
+ * @brief Descritores estáticos SMP por núcleo (alinhados a 64B, GDT gravável, TSS64+IST1, PML4) e LAPIC ICR.
+ * @req HLR-MC-004, HLR-MC-005, HLR-SYS-003, HLR-SYS-004, HLR-SAFE-001, HLR-SAFE-005
  * @llr LLR-SMP-001, LLR-SMP-002
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -11,8 +11,16 @@
 #include "jana/mc_sched.h"
 
 #define JANA_SMP_STACK_SIZE      4096U
+#define JANA_SMP_DF_STACK_SIZE   4096U
 #define JANA_SMP_TSS_IST_WORDS   14U
+#define JANA_SMP_GDT_ENTRIES     7U
 #define JANA_SMP_CACHELINE_MASK  63ULL
+
+#define JANA_GDT_SEL_KCODE       0x08U
+#define JANA_GDT_SEL_KDATA       0x10U
+#define JANA_GDT_SEL_UCODE       0x18U
+#define JANA_GDT_SEL_UDATA       0x20U
+#define JANA_GDT_SEL_TSS         0x28U
 
 #define JANA_LAPIC_BASE_PHYS     0xFEE00000ULL
 #define JANA_LAPIC_REG_ICR_LO    0x300U
@@ -45,7 +53,9 @@ typedef struct {
 
 typedef struct {
     JANA_CACHELINE_ALIGN uint8_t kernel_stack[JANA_SMP_STACK_SIZE];
+    JANA_CACHELINE_ALIGN uint8_t df_stack[JANA_SMP_DF_STACK_SIZE];
     JANA_CACHELINE_ALIGN jana_tss64_t tss;
+    JANA_CACHELINE_ALIGN uint64_t gdt[JANA_SMP_GDT_ENTRIES];
     uint64_t pml4_root_phys;
     uint32_t core_id;
     uint32_t apic_id;
@@ -53,6 +63,7 @@ typedef struct {
 } jana_per_core_hw_t;
 
 jana_status_t jana_smp_init_cores(uint32_t num_cores, uint64_t bsp_pml4_phys);
+jana_status_t jana_smp_load_core_tables(uint32_t core_id);
 const jana_per_core_hw_t *jana_smp_get_core_hw(uint32_t core_id);
 bool jana_smp_verify_alignment(uint32_t num_cores);
 

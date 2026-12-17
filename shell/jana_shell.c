@@ -1,13 +1,16 @@
 /**
  * @file jana_shell.c
- * @brief Implementação verificada do Shell de Manutenção/Diagnóstico em Ring 3 (M2+M3, mode gate + slots estáticos).
+ * @brief Implementação verificada do Shell de Manutenção/Diagnóstico em Ring 3 (M2+M3+M4, mode gate + slots estáticos + debug read-only).
  * SPDX-License-Identifier: Apache-2.0
- * @req HLR-SHELL-001, HLR-SHELL-002, HLR-SHELL-003, HLR-SHELL-004, HLR-SHELL-005, HLR-SYS-003, HLR-SAFE-002
- * @llr LLR-SHELL-001, LLR-SHELL-002, LLR-SHELL-003, LLR-SHELL-004
+ * @req HLR-SHELL-001, HLR-SHELL-002, HLR-SHELL-003, HLR-SHELL-004, HLR-SHELL-005, HLR-PWR-003, HLR-SYS-003, HLR-SAFE-002
+ * @llr LLR-SHELL-001, LLR-SHELL-002, LLR-SHELL-003, LLR-SHELL-004, LLR-SHELL-005
  */
 #include "jana/shell.h"
 
 #define JANA_SHELL_U64_TMP_CAP   24U
+#define JANA_SHELL_HEX_TMP_CAP   16U
+#define JANA_SHELL_HEX_MASK      15ULL
+#define JANA_SHELL_HEX_SHIFT     4U
 #define JANA_SHELL_DEC_BASE      10ULL
 #define JANA_SHELL_LEN_HELP      4U
 #define JANA_SHELL_LEN_STATUS    6U
@@ -17,6 +20,11 @@
 #define JANA_SHELL_LEN_SCHED     5U
 #define JANA_SHELL_LEN_MODE      4U
 #define JANA_SHELL_LEN_APP       3U
+#define JANA_SHELL_LEN_MEMMAP    6U
+#define JANA_SHELL_LEN_TRACE     5U
+#define JANA_SHELL_LEN_HM        2U
+#define JANA_SHELL_LEN_IPC       3U
+#define JANA_SHELL_LEN_POWER     5U
 
 #define JANA_SHELL_LEN_OP        2U
 #define JANA_SHELL_LEN_OP_LONG   11U
@@ -30,7 +38,7 @@
 #define JANA_SHELL_ARG_2         2U
 #define JANA_SHELL_ARG_3         3U
 
-#define JANA_SHELL_LIT_HELP_LEN  48U
+#define JANA_SHELL_LIT_HELP_LEN  74U
 #define JANA_SHELL_LIT_PARTS_LEN 14U
 #define JANA_SHELL_LIT_ISO_LEN   5U
 #define JANA_SHELL_LIT_NXE_LEN   5U
@@ -51,6 +59,24 @@
 #define JANA_SHELL_LIT_APP_FAIL  19U
 #define JANA_SHELL_LIT_APP_OK    16U
 #define JANA_SHELL_LIT_MAINT_OK  24U
+#define JANA_SHELL_LIT_MEMMAP    7U
+#define JANA_SHELL_LIT_PML4_HEX  8U
+#define JANA_SHELL_LIT_CODE_HEX  8U
+#define JANA_SHELL_LIT_DATA_HEX  8U
+#define JANA_SHELL_LIT_TRACE     13U
+#define JANA_SHELL_LIT_CNT       5U
+#define JANA_SHELL_LIT_LAST_P    8U
+#define JANA_SHELL_LIT_F         3U
+#define JANA_SHELL_LIT_ACT       5U
+#define JANA_SHELL_LIT_HM        9U
+#define JANA_SHELL_LIT_HB        4U
+#define JANA_SHELL_LIT_IPC       10U
+#define JANA_SHELL_LIT_R2L       5U
+#define JANA_SHELL_LIT_L2R       5U
+#define JANA_SHELL_LIT_IVS       5U
+#define JANA_SHELL_LIT_POWER     13U
+#define JANA_SHELL_LIT_PLOCK     8U
+#define JANA_SHELL_LIT_CAT       5U
 
 /*@
   assigns \nothing;
@@ -122,6 +148,21 @@ static jana_shell_cmd_id_t jana_shell_match_cmd(const char *tok, uint32_t tok_le
     }
     if (jana_shell_eq_literal(tok, tok_len, "app", JANA_SHELL_LEN_APP)) {
         return JANA_SHELL_CMD_APP;
+    }
+    if (jana_shell_eq_literal(tok, tok_len, "memmap", JANA_SHELL_LEN_MEMMAP)) {
+        return JANA_SHELL_CMD_MEMMAP;
+    }
+    if (jana_shell_eq_literal(tok, tok_len, "trace", JANA_SHELL_LEN_TRACE)) {
+        return JANA_SHELL_CMD_TRACE;
+    }
+    if (jana_shell_eq_literal(tok, tok_len, "hm", JANA_SHELL_LEN_HM)) {
+        return JANA_SHELL_CMD_HM;
+    }
+    if (jana_shell_eq_literal(tok, tok_len, "ipc", JANA_SHELL_LEN_IPC)) {
+        return JANA_SHELL_CMD_IPC;
+    }
+    if (jana_shell_eq_literal(tok, tok_len, "power", JANA_SHELL_LEN_POWER)) {
+        return JANA_SHELL_CMD_POWER;
     }
     return JANA_SHELL_CMD_UNKNOWN;
 }
@@ -441,6 +482,66 @@ static void jana_shell_append_u64(char *out_buf,
 }
 
 /*@
+  requires out_cap >= JANA_SHELL_MIN_OUT_CAP;
+  requires out_cap <= JANA_SHELL_OUT_MAX;
+  requires \valid(out_buf + (0 .. out_cap - 1));
+  requires \valid(pos);
+  requires *pos < out_cap;
+  requires \separated(pos, out_buf + (0 .. out_cap - 1));
+  assigns out_buf[0 .. out_cap - 1], *pos;
+  ensures *pos < out_cap;
+  ensures *pos >= \old(*pos);
+*/
+static void jana_shell_append_hex64(char *out_buf,
+                                    size_t out_cap,
+                                    size_t *pos,
+                                    uint64_t val)
+{
+    static const char hex_digits[16] = {
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
+    };
+    char tmp[JANA_SHELL_HEX_TMP_CAP];
+    size_t count = 0U;
+    uint64_t rem = val;
+
+    if (rem == 0ULL) {
+        if ((*pos + 1U) < out_cap) {
+            out_buf[*pos] = '0';
+            *pos += 1U;
+        }
+        return;
+    }
+
+    /*@
+      loop invariant 0 <= count <= JANA_SHELL_HEX_TMP_CAP;
+      loop assigns count, rem, tmp[0 .. JANA_SHELL_HEX_TMP_CAP - 1];
+      loop variant rem;
+    */
+    while ((rem > 0ULL) && (count < (size_t)JANA_SHELL_HEX_TMP_CAP)) {
+        uint64_t nib = rem & JANA_SHELL_HEX_MASK;
+        tmp[count] = hex_digits[nib];
+        count += 1U;
+        rem >>= JANA_SHELL_HEX_SHIFT;
+    }
+
+    /*@
+      loop invariant 0 <= count <= JANA_SHELL_HEX_TMP_CAP;
+      loop invariant \at(*pos, Pre) <= *pos < out_cap;
+      loop assigns count, *pos, out_buf[0 .. out_cap - 1];
+      loop variant count;
+    */
+    while (count > 0U) {
+        count -= 1U;
+        if ((*pos + 1U) >= out_cap) {
+            break;
+        }
+        out_buf[*pos] = tmp[count];
+        *pos += 1U;
+    }
+}
+
+/*@
   requires \valid_read(telem);
   requires jana_shell_valid_telemetry(telem);
   requires out_cap >= JANA_SHELL_MIN_OUT_CAP;
@@ -621,6 +722,185 @@ static void jana_shell_fmt_app(const jana_shell_parsed_t *cmd,
     }
 }
 
+/*@
+  requires \valid_read(telem);
+  requires jana_shell_valid_telemetry(telem);
+  requires out_cap >= JANA_SHELL_MIN_OUT_CAP;
+  requires out_cap <= JANA_SHELL_OUT_MAX;
+  requires \valid(out_buf + (0 .. out_cap - 1));
+  requires \valid(pos);
+  requires *pos < out_cap;
+  requires \separated(telem, pos, out_buf + (0 .. out_cap - 1));
+  assigns out_buf[0 .. out_cap - 1], *pos;
+  ensures *pos < out_cap;
+*/
+static void jana_shell_fmt_memmap(const jana_shell_telemetry_t *telem,
+                                   char *out_buf,
+                                   size_t out_cap,
+                                   size_t *pos)
+{
+    uint32_t p = 0U;
+
+    jana_shell_append_lit(out_buf, out_cap, pos, "memmap:", JANA_SHELL_LIT_MEMMAP);
+    /*@
+      loop invariant 0 <= p <= telem->num_partitions;
+      loop invariant *pos < out_cap;
+      loop assigns p, *pos, out_buf[0 .. out_cap - 1];
+      loop variant telem->num_partitions - p;
+    */
+    for (p = 0U; p < telem->num_partitions; p++) {
+        jana_shell_append_lit(out_buf, out_cap, pos, " p", 2U);
+        jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)p);
+        jana_shell_append_lit(out_buf, out_cap, pos, " pml4=0x", JANA_SHELL_LIT_PML4_HEX);
+        jana_shell_append_hex64(out_buf, out_cap, pos, telem->part_pml4_phys[p]);
+        jana_shell_append_lit(out_buf, out_cap, pos, " code=0x", JANA_SHELL_LIT_CODE_HEX);
+        jana_shell_append_hex64(out_buf, out_cap, pos, telem->part_code_base[p]);
+        jana_shell_append_lit(out_buf, out_cap, pos, " data=0x", JANA_SHELL_LIT_DATA_HEX);
+        jana_shell_append_hex64(out_buf, out_cap, pos, telem->part_data_base[p]);
+    }
+    jana_shell_append_lit(out_buf, out_cap, pos, "\n", 1U);
+}
+
+/*@
+  requires \valid_read(telem);
+  requires jana_shell_valid_telemetry(telem);
+  requires out_cap >= JANA_SHELL_MIN_OUT_CAP;
+  requires out_cap <= JANA_SHELL_OUT_MAX;
+  requires \valid(out_buf + (0 .. out_cap - 1));
+  requires \valid(pos);
+  requires *pos < out_cap;
+  requires \separated(telem, pos, out_buf + (0 .. out_cap - 1));
+  assigns out_buf[0 .. out_cap - 1], *pos;
+  ensures *pos < out_cap;
+*/
+static void jana_shell_fmt_trace(const jana_shell_telemetry_t *telem,
+                                  char *out_buf,
+                                  size_t out_cap,
+                                  size_t *pos)
+{
+    jana_shell_append_lit(out_buf, out_cap, pos, "trace: total=", JANA_SHELL_LIT_TRACE);
+    jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->trace_total);
+    jana_shell_append_lit(out_buf, out_cap, pos, " cnt=", JANA_SHELL_LIT_CNT);
+    jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->trace_count);
+    jana_shell_append_lit(out_buf, out_cap, pos, " last_p=", JANA_SHELL_LIT_LAST_P);
+    jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->trace_last_part);
+    jana_shell_append_lit(out_buf, out_cap, pos, " f=", JANA_SHELL_LIT_F);
+    jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->trace_last_fault);
+    jana_shell_append_lit(out_buf, out_cap, pos, " act=", JANA_SHELL_LIT_ACT);
+    jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->trace_last_action);
+    jana_shell_append_lit(out_buf, out_cap, pos, "\n", 1U);
+}
+
+/*@
+  requires \valid_read(telem);
+  requires jana_shell_valid_telemetry(telem);
+  requires out_cap >= JANA_SHELL_MIN_OUT_CAP;
+  requires out_cap <= JANA_SHELL_OUT_MAX;
+  requires \valid(out_buf + (0 .. out_cap - 1));
+  requires \valid(pos);
+  requires *pos < out_cap;
+  requires \separated(telem, pos, out_buf + (0 .. out_cap - 1));
+  assigns out_buf[0 .. out_cap - 1], *pos;
+  ensures *pos < out_cap;
+*/
+static void jana_shell_fmt_hm(const jana_shell_telemetry_t *telem,
+                               char *out_buf,
+                               size_t out_cap,
+                               size_t *pos)
+{
+    uint32_t p = 0U;
+
+    jana_shell_append_lit(out_buf, out_cap, pos, "hm: safe=", JANA_SHELL_LIT_HM);
+    jana_shell_append_u64(out_buf, out_cap, pos, telem->hm_safe_mode ? 1ULL : 0ULL);
+    jana_shell_append_lit(out_buf, out_cap, pos, " hb=", JANA_SHELL_LIT_HB);
+    jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->hm_hb_state);
+
+    /*@
+      loop invariant 0 <= p <= telem->num_partitions;
+      loop invariant *pos < out_cap;
+      loop assigns p, *pos, out_buf[0 .. out_cap - 1];
+      loop variant telem->num_partitions - p;
+    */
+    for (p = 0U; p < telem->num_partitions; p++) {
+        jana_shell_append_lit(out_buf, out_cap, pos, " p", 2U);
+        jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)p);
+        jana_shell_append_lit(out_buf, out_cap, pos, ":s", 2U);
+        jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->hm_part_states[p]);
+        jana_shell_append_lit(out_buf, out_cap, pos, "/f", 2U);
+        jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->hm_part_faults[p]);
+    }
+    jana_shell_append_lit(out_buf, out_cap, pos, "\n", 1U);
+}
+
+/*@
+  requires \valid_read(telem);
+  requires jana_shell_valid_telemetry(telem);
+  requires out_cap >= JANA_SHELL_MIN_OUT_CAP;
+  requires out_cap <= JANA_SHELL_OUT_MAX;
+  requires \valid(out_buf + (0 .. out_cap - 1));
+  requires \valid(pos);
+  requires *pos < out_cap;
+  requires \separated(telem, pos, out_buf + (0 .. out_cap - 1));
+  assigns out_buf[0 .. out_cap - 1], *pos;
+  ensures *pos < out_cap;
+*/
+static void jana_shell_fmt_ipc(const jana_shell_telemetry_t *telem,
+                                char *out_buf,
+                                size_t out_cap,
+                                size_t *pos)
+{
+    jana_shell_append_lit(out_buf, out_cap, pos, "ipc: caps=", JANA_SHELL_LIT_IPC);
+    jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->ipc_cap_count);
+    jana_shell_append_lit(out_buf, out_cap, pos, " r2l=", JANA_SHELL_LIT_R2L);
+    jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->ipc_rtos_to_linux_cnt);
+    jana_shell_append_lit(out_buf, out_cap, pos, " l2r=", JANA_SHELL_LIT_L2R);
+    jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->ipc_linux_to_rtos_cnt);
+    jana_shell_append_lit(out_buf, out_cap, pos, " ivs=", JANA_SHELL_LIT_IVS);
+    jana_shell_append_u64(out_buf, out_cap, pos, telem->ivshmem_ipc_ready ? 1ULL : 0ULL);
+    jana_shell_append_lit(out_buf, out_cap, pos, "\n", 1U);
+}
+
+/*@
+  requires \valid_read(telem);
+  requires jana_shell_valid_telemetry(telem);
+  requires out_cap >= JANA_SHELL_MIN_OUT_CAP;
+  requires out_cap <= JANA_SHELL_OUT_MAX;
+  requires \valid(out_buf + (0 .. out_cap - 1));
+  requires \valid(pos);
+  requires *pos < out_cap;
+  requires \separated(telem, pos, out_buf + (0 .. out_cap - 1));
+  assigns out_buf[0 .. out_cap - 1], *pos;
+  ensures *pos < out_cap;
+*/
+static void jana_shell_fmt_power(const jana_shell_telemetry_t *telem,
+                                  char *out_buf,
+                                  size_t out_cap,
+                                  size_t *pos)
+{
+    uint32_t c = 0U;
+
+    jana_shell_append_lit(out_buf, out_cap, pos, "power: max_c=", JANA_SHELL_LIT_POWER);
+    jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->pwr_max_cstate);
+    jana_shell_append_lit(out_buf, out_cap, pos, " p_lock=", JANA_SHELL_LIT_PLOCK);
+    jana_shell_append_u64(out_buf, out_cap, pos, telem->pwr_pstate_locked ? 1ULL : 0ULL);
+    jana_shell_append_lit(out_buf, out_cap, pos, " cat=", JANA_SHELL_LIT_CAT);
+    jana_shell_append_u64(out_buf, out_cap, pos, telem->pwr_cat_active ? 1ULL : 0ULL);
+
+    /*@
+      loop invariant 0 <= c <= telem->num_cores;
+      loop invariant *pos < out_cap;
+      loop assigns c, *pos, out_buf[0 .. out_cap - 1];
+      loop variant telem->num_cores - c;
+    */
+    for (c = 0U; c < telem->num_cores; c++) {
+        jana_shell_append_lit(out_buf, out_cap, pos, " c", 2U);
+        jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)c);
+        jana_shell_append_lit(out_buf, out_cap, pos, ":C", 2U);
+        jana_shell_append_u64(out_buf, out_cap, pos, (uint64_t)telem->pwr_core_cstate[c]);
+    }
+    jana_shell_append_lit(out_buf, out_cap, pos, "\n", 1U);
+}
+
 jana_status_t jana_shell_parse_line(const char *line,
                                     size_t line_len,
                                     jana_shell_parsed_t *out_cmd)
@@ -719,6 +999,9 @@ jana_status_t jana_shell_execute(const jana_shell_parsed_t *cmd,
         (telem->num_partitions > JANA_MAX_PARTITIONS) ||
         (telem->major_frame_ticks == 0U) ||
         ((telem->op_mode != JANA_MODE_OPERATIONAL) && (telem->op_mode != JANA_MODE_MAINTENANCE)) ||
+        (telem->trace_count > JANA_TRACE_SLOTS) ||
+        (telem->hm_hb_state >= JANA_HB_MAX_STATES) ||
+        (telem->pwr_max_cstate >= JANA_PWR_MAX_STATES) ||
         (telem->mono_sec < 0LL) ||
         (telem->mono_nsec < 0LL) ||
         (telem->mono_nsec >= JANA_NSEC_PER_SEC)) {
@@ -727,7 +1010,7 @@ jana_status_t jana_shell_execute(const jana_shell_parsed_t *cmd,
 
     if (cmd->cmd_id == JANA_SHELL_CMD_HELP) {
         jana_shell_append_lit(out_buf, out_cap, &pos,
-                              "cmds: help status ps cores clock sched mode app\n",
+                              "cmds: help status ps cores clock sched mode app memmap trace hm ipc power\n",
                               JANA_SHELL_LIT_HELP_LEN);
     } else if ((cmd->cmd_id == JANA_SHELL_CMD_STATUS) || (cmd->cmd_id == JANA_SHELL_CMD_PS)) {
         jana_shell_fmt_status(telem, out_buf, out_cap, &pos);
@@ -753,6 +1036,16 @@ jana_status_t jana_shell_execute(const jana_shell_parsed_t *cmd,
         }
     } else if (cmd->cmd_id == JANA_SHELL_CMD_APP) {
         jana_shell_fmt_app(cmd, telem, out_buf, out_cap, &pos);
+    } else if (cmd->cmd_id == JANA_SHELL_CMD_MEMMAP) {
+        jana_shell_fmt_memmap(telem, out_buf, out_cap, &pos);
+    } else if (cmd->cmd_id == JANA_SHELL_CMD_TRACE) {
+        jana_shell_fmt_trace(telem, out_buf, out_cap, &pos);
+    } else if (cmd->cmd_id == JANA_SHELL_CMD_HM) {
+        jana_shell_fmt_hm(telem, out_buf, out_cap, &pos);
+    } else if (cmd->cmd_id == JANA_SHELL_CMD_IPC) {
+        jana_shell_fmt_ipc(telem, out_buf, out_cap, &pos);
+    } else if (cmd->cmd_id == JANA_SHELL_CMD_POWER) {
+        jana_shell_fmt_power(telem, out_buf, out_cap, &pos);
     } else if (cmd->cmd_id == JANA_SHELL_CMD_EMPTY) {
         pos = 0U;
     } else {

@@ -26,9 +26,14 @@
 #define JANA_CPUID_EXT_FEAT_07  0x00000007U
 #define JANA_CPUID_EXT_MAX      0x80000000U
 #define JANA_CPUID_EXT_FEAT_81  0x80000001U
-#define JANA_CPUID_81_EDX_NX    (1U << 20)
-#define JANA_CPUID_07_EBX_SMEP  (1U << 7)
-#define JANA_CPUID_07_EBX_SMAP  (1U << 20)
+#define JANA_CPUID_81_EDX_NX    0x00100000U
+#define JANA_CPUID_07_EBX_SMEP  0x00000080U
+#define JANA_CPUID_07_EBX_SMAP  0x00100000U
+#define JANA_DT_WORDS           5U
+#define JANA_DT_SHIFT_16        16U
+#define JANA_DT_SHIFT_32        32U
+#define JANA_DT_SHIFT_48        48U
+#define JANA_DT_WORD_MASK       0xFFFFULL
 
 typedef struct {
     bool wp_enabled;
@@ -97,9 +102,13 @@ static inline void jana_cpu_cpuid(uint32_t leaf,
                                   uint32_t *ecx,
                                   uint32_t *edx)
 {
+    /* cppcheck-suppress variableScope */
     uint32_t a = 0U;
+    /* cppcheck-suppress variableScope */
     uint32_t b = 0U;
+    /* cppcheck-suppress variableScope */
     uint32_t c = 0U;
+    /* cppcheck-suppress variableScope */
     uint32_t d = 0U;
     __asm__ volatile("cpuid"
                      : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
@@ -201,6 +210,77 @@ static inline void jana_arch_scrub_and_flush_tlb(uint64_t next_cr3, bool scrub_r
             :
             : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "cc", "memory");
     }
+}
+
+static inline void jana_cpu_pause(void)
+{
+    __asm__ volatile("pause" : : : "memory");
+}
+
+static inline void jana_cpu_halt_once(void)
+{
+    __asm__ volatile("hlt" : : : "memory");
+}
+
+static inline void jana_cpu_sti(void)
+{
+    __asm__ volatile("sti" : : : "memory");
+}
+
+static inline void jana_cpu_cli(void)
+{
+    __asm__ volatile("cli" : : : "memory");
+}
+
+static inline void jana_cpu_trigger_ud2_test(void)
+{
+    __asm__ volatile("ud2" : : : "memory");
+}
+
+static inline void jana_cpu_load_gdt(uint64_t gdt_base, uint16_t gdt_limit)
+{
+    uint16_t raw_dt[JANA_DT_WORDS];
+
+    raw_dt[0] = gdt_limit;
+    raw_dt[1] = (uint16_t)(gdt_base & JANA_DT_WORD_MASK);
+    raw_dt[2] = (uint16_t)((gdt_base >> JANA_DT_SHIFT_16) & JANA_DT_WORD_MASK);
+    raw_dt[3] = (uint16_t)((gdt_base >> JANA_DT_SHIFT_32) & JANA_DT_WORD_MASK);
+    raw_dt[4] = (uint16_t)((gdt_base >> JANA_DT_SHIFT_48) & JANA_DT_WORD_MASK);
+
+    __asm__ volatile(
+        "lgdt (%0)\n\t"
+        "movw $0x10, %%ax\n\t"
+        "movw %%ax, %%ds\n\t"
+        "movw %%ax, %%es\n\t"
+        "movw %%ax, %%fs\n\t"
+        "movw %%ax, %%gs\n\t"
+        "movw %%ax, %%ss\n\t"
+        "pushq $0x08\n\t"
+        "leaq 1f(%%rip), %%rax\n\t"
+        "pushq %%rax\n\t"
+        "lretq\n\t"
+        "1:"
+        :
+        : "r"(raw_dt)
+        : "rax", "memory");
+}
+
+static inline void jana_cpu_load_tss(uint16_t tss_selector)
+{
+    __asm__ volatile("ltr %0" : : "r"(tss_selector) : "memory");
+}
+
+static inline void jana_cpu_load_idt(uint64_t idt_base, uint16_t idt_limit)
+{
+    uint16_t raw_dt[JANA_DT_WORDS];
+
+    raw_dt[0] = idt_limit;
+    raw_dt[1] = (uint16_t)(idt_base & JANA_DT_WORD_MASK);
+    raw_dt[2] = (uint16_t)((idt_base >> JANA_DT_SHIFT_16) & JANA_DT_WORD_MASK);
+    raw_dt[3] = (uint16_t)((idt_base >> JANA_DT_SHIFT_32) & JANA_DT_WORD_MASK);
+    raw_dt[4] = (uint16_t)((idt_base >> JANA_DT_SHIFT_48) & JANA_DT_WORD_MASK);
+
+    __asm__ volatile("lidt (%0)" : : "r"(raw_dt) : "memory");
 }
 
 #endif /* JANA_ARCH_X86_64_CPU_H */

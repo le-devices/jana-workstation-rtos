@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-JANA RTOS Workstation - Pipeline Mestre de Build e Verificação (Milestone 3).
+JANA RTOS Workstation - Pipeline Mestre de Build e Verificação (Milestone 4).
 @req HLR-TSP-SPACE-005
 SPDX-License-Identifier: Apache-2.0
 
@@ -89,6 +89,8 @@ VERIFIED_C_SOURCES = [
     "kernel/spsc_ring.c",
     "kernel/ivshmem_ipc.c",
     "kernel/slot_loader.c",
+    "kernel/hm.c",
+    "kernel/power_mgr.c",
     "posix/posix_time.c",
     "posix/posix_pthread.c",
     "posix/posix_ipc.c",
@@ -102,6 +104,8 @@ KERNEL_C_SOURCES = [
     "kernel/spsc_ring.c",
     "kernel/ivshmem_ipc.c",
     "kernel/slot_loader.c",
+    "kernel/hm.c",
+    "kernel/power_mgr.c",
     "kernel/kmain.c",
     "posix/posix_time.c",
     "posix/posix_io.c",
@@ -112,6 +116,7 @@ KERNEL_C_SOURCES = [
     "drivers/vuart.c",
     "drivers/ivshmem.c",
     "arch/x86_64/smp.c",
+    "arch/x86_64/idt.c",
 ]
 
 STATIC_CHECK_SOURCES = [
@@ -121,6 +126,8 @@ STATIC_CHECK_SOURCES = [
     "kernel/spsc_ring.c",
     "kernel/ivshmem_ipc.c",
     "kernel/slot_loader.c",
+    "kernel/hm.c",
+    "kernel/power_mgr.c",
     "posix/posix_time.c",
     "posix/posix_io.c",
     "posix/posix_pthread.c",
@@ -129,6 +136,7 @@ STATIC_CHECK_SOURCES = [
     "drivers/vuart.c",
     "drivers/ivshmem.c",
     "arch/x86_64/smp.c",
+    "arch/x86_64/idt.c",
 ]
 
 PRINT_LOCK = threading.Lock()
@@ -174,6 +182,10 @@ def stage_kernel_build() -> None:
     boot_obj = OBJ_DIR / "boot.o"
     run_cmd(["as", "--64", str(REPO_ROOT / "arch/x86_64/boot.S"), "-o", str(boot_obj)])
     objs.append(str(boot_obj))
+
+    isr_obj = OBJ_DIR / "isr.o"
+    run_cmd(["as", "--64", str(REPO_ROOT / "arch/x86_64/isr.S"), "-o", str(isr_obj)])
+    objs.append(str(isr_obj))
 
     for rel in KERNEL_C_SOURCES:
         obj = OBJ_DIR / (pathlib.Path(rel).stem + ".o")
@@ -488,7 +500,7 @@ def substage_qemu(log: list[str]) -> str | None:
         ],
         log=log,
     )
-    objs = [str(OBJ_DIR / "boot.o")]
+    objs = [str(OBJ_DIR / "boot.o"), str(OBJ_DIR / "isr.o")]
     for rel in KERNEL_C_SOURCES:
         if rel == "kernel/kmain.c":
             objs.append(str(qemu_kmain_obj))
@@ -546,6 +558,8 @@ def substage_tlc(log: list[str]) -> str | None:
         ("SpaceIsolation.tla", "SpaceIsolation.cfg"),
         ("IvshmemIpc.tla", "IvshmemIpc.cfg"),
         ("SlotLifecycle.tla", "SlotLifecycle.cfg"),
+        ("HealthMonitor.tla", "HealthMonitor.cfg"),
+        ("PowerManager.tla", "PowerManager.cfg"),
     ]
     if not (CERT_ROOT / "specs" / "tla" / "TspScheduler.tla").exists():
         log.append("[SKIP] Especificações TLA+ ausentes (modo open source público).")
@@ -692,13 +706,13 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 3: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 4: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
-        print(f"JANA RTOS Workstation Milestone 3: 6/6 GATES APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
+        print(f"JANA RTOS Workstation Milestone 4: 6/6 GATES APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
     print("========================================================")
     return 0
 
