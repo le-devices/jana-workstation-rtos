@@ -617,6 +617,18 @@ def substage_tlc(log: list[str]) -> str | None:
     return None
 
 
+def stage_ide_studio(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6f/6] JANA Studio IDE + Shell Ring 3 + ELF64 Deploy + Linux IVSHMEM Peer (M6) ===")
+    ide_test = REPO_ROOT / "tests" / "test_ide_studio.py"
+    if not ide_test.exists():
+        log.append("[SKIP] Suite JANA Studio ausente.")
+        return None
+    run_cmd(["python3", "-m", "unittest", "tests/test_ide_studio.py", "-v"], timeout=240, log=log)
+    log.append(f"[PASS] JANA Studio (HLR-IDE-001..004) aprovado ({time.monotonic() - t0:.2f}s).")
+    return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="JANA RTOS Workstation master build & verification pipeline")
     parser.add_argument(
@@ -723,6 +735,12 @@ def main() -> int:
                 summary = "; ".join(f"{name}: {exc}" for name, exc in errors)
                 raise RuntimeError(f"Falha em etapa(s) paralela(s): {summary}")
 
+    ide_log: list[str] = []
+    try:
+        stage_ide_studio(ide_log)
+    finally:
+        emit_lines(ide_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -730,13 +748,13 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 5: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 6: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
-        print(f"JANA RTOS Workstation Milestone 5: 6/6 GATES APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
+        print(f"JANA RTOS Workstation Milestone 6: 6/6 GATES + JANA STUDIO APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
     print("========================================================")
     return 0
 

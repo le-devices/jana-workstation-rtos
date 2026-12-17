@@ -70,7 +70,7 @@ OBJS := \
 	$(OBJ_DIR)/smp.o \
 	$(OBJ_DIR)/idt.o
 
-.PHONY: all kernel test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
+.PHONY: all kernel test studio studio-native studio-test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
 
 all: kernel
 
@@ -196,6 +196,19 @@ tlc:
 trace:
 	$(PYTHON) scripts/validate_acrn_xml.py
 	$(PYTHON) certification/scripts/check_traceability.py
+
+studio-native:
+	mkdir -p $(BUILD_DIR)/ide
+	$(CC) $(WARN_FLAGS) -Iinclude shell/jana_shell.c kernel/slot_loader.c kernel/space_part.c \
+		ide/native/jana_shell_bridge.c -o $(BUILD_DIR)/ide/jana_shell_bridge
+	$(CC) $(WARN_FLAGS) -Iinclude kernel/ivshmem_ipc.c ide/native/jana_linux_peer.c \
+		-o $(BUILD_DIR)/ide/jana_linux_peer
+
+studio-test: studio-native
+	$(PYTHON) -m unittest tests/test_ide_studio.py -v
+
+studio: studio-native
+	$(PYTHON) ide/server.py
 
 verify:
 	$(PYTHON) scripts/build_and_verify.py

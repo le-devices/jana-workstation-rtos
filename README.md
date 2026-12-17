@@ -48,7 +48,8 @@ jana-rtos/
 ├── shell/                          # Partição isolada de Shell de Manutenção Ring 3 formalmente verificada (jana_shell.c)
 ├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH, LAPIC MMIO), GDT/TSS64 graváveis por núcleo, IDT + syscall int 0x80 & transição Ring 3 iretq (isr.S/idt.c), HAL WP/NXE/SMEP/SMAP/HLT e SMP LAPIC
 ├── drivers/                        # Drivers vUART, PCI IVSHMEM e partições isoladas Ring 3 VT-d (ring3_eth.c, ring3_vtd_io.c, ring3_nvme.c)
-├── tests/                          # Testes unitários no host + cobertura gcov/MC-DC (-fcondition-coverage)
+├── ide/                            # JANA Studio (M6): IDE Python stdlib + UI offline HTML/JS + bridges nativas Shell Ring 3 & /dev/uioX (zero TCB Ring 0)
+├── tests/                          # Testes unitários no host + cobertura gcov/MC-DC + suíte JANA Studio (test_ide_studio.py)
 ├── scripts/                        # Setup WSL2, validador XML ACRN (validate_acrn_xml.py) e pipeline de build/verificação (build_and_verify.py, wp_tool.py)
 ├── Makefile                        # Alvos padronizados de build, provas formais e análise estática
 ├── Dockerfile                      # Ambiente reprodutível com todo o toolchain de verificação
@@ -80,4 +81,6 @@ Ou via `make` (após rodar `setup-wsl.sh`):
 ```bash
 make verify
 make qemu
+make studio-test
+make studio
 ```

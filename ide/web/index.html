@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JANA Studio — JANA RTOS Workstation IDE</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="badge-rtos">JANA STUDIO</span>
+      <span class="subtitle">JANA RTOS Workstation · x86_64 POSIX PSE51/PSE52 · DO-178C / DO-333 / CAST-32A</span>
+    </div>
+    <div class="status-pills" id="topbar-pills">
+      <span class="pill">Ring 0 TCB: 0 IDE Footprint</span>
+      <span class="pill" id="pill-clangd">LSP: Checking...</span>
+      <span class="pill" id="pill-boundary">Boundary: Checking...</span>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="sdd">1. SDD Editor &amp; Codegen</button>
+    <button class="tab" data-tab="acrn">2. ACRN Topology XML</button>
+    <button class="tab" data-tab="verify">3. Verification &amp; Traceability</button>
+    <button class="tab" data-tab="tsp">4. TSP / Memory / HM / Debug</button>
+    <button class="tab" data-tab="deploy">5. Ring 3 Shell &amp; Deploy / IPC</button>
+  </nav>
+
+  <main class="workspace">
+    <!-- TAB 1: SDD Editor, LSP, Codegen -->
+    <section class="tab-pane active" id="tab-sdd">
+      <div class="grid-3">
+        <aside class="panel">
+          <div class="panel-hdr">
+            <h3>SDD Workspace</h3>
+            <button class="btn-sm" id="btn-gen-cc">compile_commands.json</button>
+          </div>
+          <input type="text" id="file-filter" class="input" placeholder="Filter files (e.g. kernel/, .tla)..." />
+          <div class="file-list" id="file-list"></div>
+          <div class="panel-hdr mt"><h3>Document Symbols &amp; Trace</h3></div>
+          <div id="symbol-list" class="small-list"></div>
+        </aside>
+
+        <section class="panel editor-panel">
+          <div class="panel-hdr">
+            <h3 id="editor-title">Select a file</h3>
+            <div class="row-actions">
+              <span class="tag" id="editor-lang">text</span>
+              <button class="btn-sm" id="btn-toggle-edit">Edit Source</button>
+              <button class="btn-sm" id="btn-analyze-file">Analyze C11 / ACSL / TLA+</button>
+            </div>
+          </div>
+          <div class="code-container" id="code-container">
+            <pre class="code-highlight" id="code-highlight"></pre>
+            <textarea id="code-editor" spellcheck="false"></textarea>
+          </div>
+          <div class="panel-hdr mt"><h3>Inline Diagnostics (LSP / Syntax / Guardrails)</h3></div>
+          <div id="editor-diags" class="diag-list"></div>
+        </section>
+
+        <aside class="panel">
+          <div class="panel-hdr"><h3>Zero-Heap Partition Generator</h3></div>
+          <div class="form-grid">
+            <label>Name <input id="gen-part-name" class="input" value="flight_ctrl" /></label>
+            <label>Slot (0-7) <input id="gen-part-slot" class="input" type="number" min="0" max="7" value="0" /></label>
+            <label>Stack (B) <input id="gen-part-stack" class="input" type="number" step="4096" value="4096" /></label>
+            <label><input id="gen-part-posix" type="checkbox" checked /> POSIX PSE51/52</label>
+          </div>
+          <button class="btn mt-sm" id="btn-gen-part">Generate &amp; Freestanding Compile Check</button>
+          <pre id="gen-part-out" class="output-box mt-sm"></pre>
+
+          <div class="panel-hdr mt"><h3>Typed IVSHMEM Channel Scaffolder</h3></div>
+          <div class="form-grid">
+            <label>Channel <input id="gen-ch-name" class="input" value="telemetry_ch" /></label>
+            <label>POSIX API
+              <select id="gen-ch-mode" class="input">
+                <option value="mq">mq_open / mq_send (PSE52)</option>
+                <option value="shm_open">shm_open / mmap</option>
+              </select>
+            </label>
+          </div>
+          <button class="btn mt-sm" id="btn-gen-ch">Generate Shared Channel (shm/mq &lt;-&gt; /dev/uioX)</button>
+          <pre id="gen-ch-out" class="output-box mt-sm"></pre>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: ACRN Hybrid Scenario Topology Assistant -->
+    <section class="tab-pane" id="tab-acrn">
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-hdr">
+            <h3>ACRN Hybrid Scenario Visual Topology</h3>
+            <div class="row-actions">
+              <button class="btn-sm" id="btn-acrn-ref">Load Default Reference</button>
+              <button class="btn-sm" id="btn-acrn-vtd">Load Optional VT-d</button>
+            </div>
+          </div>
+          <div id="acrn-visual" class="acrn-cards"></div>
+          <div class="form-grid mt">
+            <label>RT-VM pCPUs (comma) <input id="acrn-rt-pcpus" class="input" value="2,3" /></label>
+            <label>Service VM pCPUs <input id="acrn-svc-pcpus" class="input" value="0,1" /></label>
+            <label>RT-VM CLOS Mask <input id="acrn-rt-clos" class="input" value="0xf00" /></label>
+            <label>Service VM CLOS Mask <input id="acrn-svc-clos" class="input" value="0x0ff" /></label>
+            <label>RT-VM Max C-state
+              <select id="acrn-max-cstate" class="input">
+                <option value="C0">C0</option>
+                <option value="C1">C1</option>
+                <option value="C1E" selected>C1E</option>
+              </select>
+            </label>
+            <label>IVSHMEM Size (MB) <input id="acrn-iv-size" class="input" type="number" value="2" min="1" /></label>
+          </div>
+          <button class="btn mt" id="btn-acrn-build">Generate XML &amp; Validate (validate_acrn_xml.py)</button>
+        </div>
+        <div class="panel">
+          <div class="panel-hdr"><h3>Generated ACRN XML &amp; Validation Diagnostics</h3></div>
+          <div id="acrn-status" class="status-banner"></div>
+          <pre id="acrn-xml-out" class="output-box tall"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Verification & Quality Panel -->
+    <section class="tab-pane" id="tab-verify">
+      <div class="panel">
+        <div class="panel-hdr">
+          <h3>Unified Formal Verification, Quality &amp; License Boundary Panel</h3>
+          <div class="row-actions">
+            <button class="btn-sm" data-verify="wp">Frama-C WP (--json)</button>
+            <button class="btn-sm" data-verify="eva">Frama-C EVA</button>
+            <button class="btn-sm" data-verify="cbmc">CBMC</button>
+            <button class="btn-sm" data-verify="tlc">TLC (TLA+)</button>
+            <button class="btn-sm" data-verify="cppcheck">cppcheck MISRA</button>
+            <button class="btn-sm" data-verify="clang-tidy">clang-tidy</button>
+            <button class="btn-sm" data-verify="gcov">gcov / MC-DC</button>
+            <button class="btn-sm" data-verify="traceability">Traceability</button>
+            <button class="btn-sm" data-verify="license">Audit License Boundary</button>
+          </div>
+        </div>
+        <div class="row-actions mt-sm">
+          <label>Optional WP File Filter: <input id="wp-file-filter" class="input inline-input" placeholder="e.g. kernel/tsp_sched.c" /></label>
+          <button class="btn-sm" id="btn-export-public">Export Public (Apache-2.0)</button>
+          <button class="btn-sm" id="btn-export-cert">Export Restricted (certification/)</button>
+        </div>
+        <div id="verify-summary" class="status-banner mt">Select a verification gate above to execute.</div>
+        <div class="grid-2 mt">
+          <div>
+            <h4>Source-Linked Diagnostics</h4>
+            <div id="verify-diags" class="diag-list"></div>
+          </div>
+          <div>
+            <h4>Detailed Gate Output / Coverage / Traceability</h4>
+            <pre id="verify-raw" class="output-box tall"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: TSP Schedule Editor, PML4/W^X Map, HM, QEMU/GDB -->
+    <section class="tab-pane" id="tab-tsp">
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-hdr">
+            <h3>Multicore TSP &amp; CAST-32A Schedule Editor</h3>
+            <button class="btn-sm" id="btn-tsp-validate">Validate CAST-32A &amp; Slack</button>
+          </div>
+          <textarea id="tsp-json" class="json-editor"></textarea>
+          <div id="tsp-status" class="status-banner mt-sm"></div>
+          <div id="tsp-timeline" class="timeline-box mt-sm"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-hdr"><h3>Static Memory / PML4 / W^X Map &amp; Health Monitor</h3></div>
+          <div id="memmap-view" class="small-list"></div>
+          <div class="panel-hdr mt"><h3>Health Monitor Policies &amp; Trace</h3></div>
+          <div id="hm-view" class="small-list"></div>
+          <div class="panel-hdr mt">
+            <h3>QEMU / GDB / ACRN Debug</h3>
+            <button class="btn-sm" id="btn-run-qemu">Run QEMU Selftest</button>
+          </div>
+          <pre id="debug-out" class="output-box"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: Ring 3 Maintenance Shell & Deploy / IPC -->
+    <section class="tab-pane" id="tab-deploy">
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-hdr">
+            <h3>Ring 3 Maintenance Shell (shell/jana_shell.c)</h3>
+            <button class="btn-sm" id="btn-shell-reset">Reset State</button>
+          </div>
+          <pre id="shell-transcript" class="terminal-box"></pre>
+          <div class="row-actions mt-sm">
+            <input id="shell-input" class="input flex1" placeholder="Enter command (help, status, mode maint, app list, memmap, hm, ipc, power)..." />
+            <button class="btn" id="btn-shell-send">Execute</button>
+          </div>
+          <div class="quick-cmds mt-sm">
+            <button class="btn-xs" data-shell="help">help</button>
+            <button class="btn-xs" data-shell="status">status</button>
+            <button class="btn-xs" data-shell="cores">cores</button>
+            <button class="btn-xs" data-shell="sched">sched</button>
+            <button class="btn-xs" data-shell="memmap">memmap</button>
+            <button class="btn-xs" data-shell="hm">hm</button>
+            <button class="btn-xs" data-shell="ipc">ipc</button>
+            <button class="btn-xs" data-shell="power">power</button>
+            <button class="btn-xs" data-shell="mode maint">mode maint</button>
+            <button class="btn-xs" data-shell="mode op">mode op</button>
+            <button class="btn-xs" data-shell="app list">app list</button>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-hdr"><h3>Static Slot Table &amp; Deterministic ELF64 Deploy (HLR-IDE-004)</h3></div>
+          <div id="slot-table-view" class="small-list"></div>
+          <div class="row-actions mt">
+            <label>Slot: <input id="deploy-slot-id" class="input inline-num" type="number" min="0" max="7" value="0" /></label>
+            <button class="btn" id="btn-run-deploy">Build, Sign, Deploy &amp; Zero-Scrub Slot</button>
+          </div>
+          <pre id="deploy-out" class="output-box mt-sm"></pre>
+
+          <div class="panel-hdr mt"><h3>Linux /dev/uioX &lt;-&gt; RTOS IVSHMEM Exchange</h3></div>
+          <div class="row-actions">
+            <input id="ipc-msg-input" class="input flex1" value="JANA_STUDIO_PING" maxlength="28" />
+            <button class="btn" id="btn-run-ipc">Run Exchange</button>
+          </div>
+          <pre id="ipc-out" class="output-box mt-sm"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

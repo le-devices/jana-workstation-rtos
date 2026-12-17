@@ -357,6 +357,126 @@ def run_parallel_fcts(
     return all_goals, time.monotonic() - t0
 
 
+def normalize_repo_path(raw_file: str | None) -> str:
+    if not raw_file:
+        return ""
+    p = pathlib.Path(raw_file)
+    try:
+        return str(p.resolve().relative_to(REPO_ROOT.resolve())).replace("\\", "/")
+    except ValueError:
+        return str(raw_file).replace("\\", "/")
+
+
+def build_json_report(
+    goals: list[dict],
+    elapsed: float,
+    provers: list[str],
+    cache_mode: str,
+    show_slowest: int,
+) -> dict:
+    total = len(goals)
+    passed = sum(1 for g in goals if g.get("passed"))
+    failed_list = [g for g in goals if not g.get("passed")]
+
+    by_file_acc: dict[str, dict[str, int]] = {}
+    by_fct_acc: dict[tuple[str, str], dict[str, int]] = {}
+    normalized_goals: list[dict] = []
+    slowest: list[dict] = []
+
+    for g in goals:
+        fct = g.get("function") or "<global>"
+        rel_file = normalize_repo_path(g.get("file"))
+        line = g.get("line")
+        is_ok = bool(g.get("passed"))
+
+        f_entry = by_file_acc.setdefault(rel_file or "<unknown>", {"total": 0, "proved": 0, "failed": 0})
+        f_entry["total"] += 1
+        f_entry["proved" if is_ok else "failed"] += 1
+
+        fn_entry = by_fct_acc.setdefault((rel_file, fct), {"total": 0, "proved": 0, "failed": 0})
+        fn_entry["total"] += 1
+        fn_entry["proved" if is_ok else "failed"] += 1
+
+        prover_time = 0.0
+        prover_name = "none"
+        for p in g.get("provers", []):
+            prover_time += float(p.get("time", 0.0))
+            if p.get("success"):
+                prover_name = p.get("prover", prover_name)
+
+        norm = {
+            "file": rel_file,
+            "line": line,
+            "function": fct,
+            "property": g.get("property", ""),
+            "goal": g.get("goal", ""),
+            "passed": is_ok,
+            "verdict": g.get("verdict", ""),
+            "prover": prover_name,
+            "time_s": round(prover_time, 4),
+        }
+        normalized_goals.append(norm)
+        slowest.append(
+            {
+                "time_s": round(prover_time, 4),
+                "prover": prover_name,
+                "function": fct,
+                "file": rel_file,
+                "line": line,
+                "property": g.get("property", ""),
+                "goal": g.get("goal", ""),
+            }
+        )
+
+    by_function = [
+        {
+            "file": f_path,
+            "function": fct,
+            "total": stats["total"],
+            "proved": stats["proved"],
+            "failed": stats["failed"],
+            "status": "OK" if stats["failed"] == 0 else "FAIL",
+        }
+        for (f_path, fct), stats in sorted(by_fct_acc.items(), key=lambda kv: (kv[0][1], kv[0][0]))
+    ]
+
+    failed_goals = [
+        {
+            "file": normalize_repo_path(g.get("file")),
+            "line": g.get("line"),
+            "function": g.get("function") or "<global>",
+            "property": g.get("property", ""),
+            "goal": g.get("goal", ""),
+            "verdict": g.get("verdict", "?"),
+        }
+        for g in failed_list
+    ]
+
+    slowest_sorted = sorted(slowest, key=lambda x: x["time_s"], reverse=True)
+    if show_slowest > 0:
+        slowest_sorted = slowest_sorted[:show_slowest]
+    else:
+        slowest_sorted = []
+
+    return {
+        "tool": "frama-c-wp",
+        "provers": provers,
+        "cache_mode": cache_mode,
+        "elapsed_s": round(elapsed, 3),
+        "summary": {
+            "total": total,
+            "proved": passed,
+            "failed": len(failed_list),
+            "passed": len(failed_list) == 0 and total > 0,
+        },
+        "by_file": dict(sorted(by_file_acc.items())),
+        "by_function": by_function,
+        "failed_goals": failed_goals,
+        "slowest_goals": slowest_sorted,
+        "goals": normalized_goals,
+    }
+
+
 def run_per_file(
     framac: str,
     files: list[str],
@@ -367,6 +487,7 @@ def run_per_file(
     cache_mode: str,
     cache_dir: pathlib.Path | None = DEFAULT_CACHE_DIR,
     provers: list[str] | None = None,
+    quiet: bool = False,
 ) -> tuple[list[dict], float, dict[str, list[dict]]]:
     t0 = time.monotonic()
     all_goals: list[dict] = []
@@ -388,7 +509,8 @@ def run_per_file(
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         for rel, goals, f_elapsed in pool.map(verify_file, files):
             passed = sum(1 for g in goals if g.get("passed"))
-            print(f"[WP-MOD] {rel:<24} {passed:4d}/{len(goals):4d} proved ({f_elapsed:.2f}s)")
+            if not quiet:
+                print(f"[WP-MOD] {rel:<24} {passed:4d}/{len(goals):4d} proved ({f_elapsed:.2f}s)")
             all_goals.extend(goals)
             by_file[rel] = goals
 
@@ -429,6 +551,11 @@ def main() -> int:
         action="store_true",
         help="Forçar todos os arquivos em uma única instância Frama-C (maior consumo de RAM)",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emitir diagnóstico estruturado em JSON (consumido pelo JANA Studio)",
+    )
     args = parser.parse_args()
 
     framac = find_framac()
@@ -436,7 +563,8 @@ def main() -> int:
     cache_mode = "none" if args.clean else args.cache
     cache_dir = pathlib.Path(args.cache_dir).expanduser() if cache_mode != "none" else None
     cache_info = f"{cache_mode} ({cache_dir})" if cache_dir is not None else "none (uncached)"
-    print(f"[WP-TOOL] Provers: {','.join(provers)} | par={args.par} | cache={cache_info}")
+    if not args.json:
+        print(f"[WP-TOOL] Provers: {','.join(provers)} | par={args.par} | cache={cache_info}")
 
     by_file: dict[str, list[dict]] | None = None
     if args.parallel_fcts > 0 and not args.fct and not args.prop and not args.bhv:
@@ -463,6 +591,7 @@ def main() -> int:
             cache_mode=cache_mode,
             cache_dir=cache_dir,
             provers=provers,
+            quiet=args.json,
         )
     else:
         goals, elapsed, _ = run_wp_json(
@@ -478,6 +607,11 @@ def main() -> int:
             props=args.prop or None,
             bhvs=args.bhv or None,
         )
+
+    if args.json:
+        report = build_json_report(goals, elapsed, provers, cache_mode, args.slowest)
+        print(json.dumps(report, indent=2))
+        return 0 if report["summary"]["passed"] else 1
 
     rc = summarize_goals(goals, elapsed, args.slowest)
     if args.inspect_failed > 0 and rc != 0:

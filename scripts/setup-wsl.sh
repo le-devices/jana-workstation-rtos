@@ -12,6 +12,8 @@ sudo apt-get install -y \
   cppcheck \
   clang \
   clang-tidy \
+  clangd \
+  gdb \
   qemu-system-x86 \
   cbmc \
   cvc5 \
