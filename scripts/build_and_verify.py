@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-JANA RTOS Workstation - Pipeline Mestre de Build e Verificação (Milestone 2).
+JANA RTOS Workstation - Pipeline Mestre de Build e Verificação (Milestone 3).
 @req HLR-TSP-SPACE-005
 SPDX-License-Identifier: Apache-2.0
 
@@ -87,8 +87,11 @@ VERIFIED_C_SOURCES = [
     "kernel/mc_sched.c",
     "kernel/space_part.c",
     "kernel/spsc_ring.c",
+    "kernel/ivshmem_ipc.c",
+    "kernel/slot_loader.c",
     "posix/posix_time.c",
     "posix/posix_pthread.c",
+    "posix/posix_ipc.c",
     "shell/jana_shell.c",
 ]
 
@@ -97,13 +100,17 @@ KERNEL_C_SOURCES = [
     "kernel/mc_sched.c",
     "kernel/space_part.c",
     "kernel/spsc_ring.c",
+    "kernel/ivshmem_ipc.c",
+    "kernel/slot_loader.c",
     "kernel/kmain.c",
     "posix/posix_time.c",
     "posix/posix_io.c",
     "posix/posix_pthread.c",
+    "posix/posix_ipc.c",
     "posix/posix_api.c",
     "shell/jana_shell.c",
     "drivers/vuart.c",
+    "drivers/ivshmem.c",
     "arch/x86_64/smp.c",
 ]
 
@@ -112,11 +119,15 @@ STATIC_CHECK_SOURCES = [
     "kernel/mc_sched.c",
     "kernel/space_part.c",
     "kernel/spsc_ring.c",
+    "kernel/ivshmem_ipc.c",
+    "kernel/slot_loader.c",
     "posix/posix_time.c",
     "posix/posix_io.c",
     "posix/posix_pthread.c",
+    "posix/posix_ipc.c",
     "shell/jana_shell.c",
     "drivers/vuart.c",
+    "drivers/ivshmem.c",
     "arch/x86_64/smp.c",
 ]
 
@@ -439,6 +450,7 @@ def substage_cbmc(log: list[str]) -> str | None:
             *VERIFIED_C_SOURCES,
             str(cbmc_harness),
         ],
+        timeout=360,
         log=log,
     )
     log.append(f"[PASS] CBMC aprovado com --unwinding-assertions ({time.monotonic() - t0:.2f}s).")
@@ -532,6 +544,8 @@ def substage_tlc(log: list[str]) -> str | None:
         ("MulticoreTspScheduler.tla", "MulticoreTspScheduler.cfg"),
         ("SpscRing.tla", "SpscRing.cfg"),
         ("SpaceIsolation.tla", "SpaceIsolation.cfg"),
+        ("IvshmemIpc.tla", "IvshmemIpc.cfg"),
+        ("SlotLifecycle.tla", "SlotLifecycle.cfg"),
     ]
     if not (CERT_ROOT / "specs" / "tla" / "TspScheduler.tla").exists():
         log.append("[SKIP] Especificações TLA+ ausentes (modo open source público).")
@@ -678,13 +692,13 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 2: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 3: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
-        print(f"JANA RTOS Workstation Milestone 2: 6/6 GATES APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
+        print(f"JANA RTOS Workstation Milestone 3: 6/6 GATES APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
     print("========================================================")
     return 0
 

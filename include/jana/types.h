@@ -20,7 +20,8 @@ typedef enum {
     JANA_ERR_NOT_INITIALIZED = 4,
     JANA_ERR_OVERFLOW = 5,
     JANA_ERR_TIMEOUT = 6,
-    JANA_ERR_EMPTY = 7
+    JANA_ERR_EMPTY = 7,
+    JANA_ERR_DENIED = 8
 } jana_status_t;
 
 #endif /* JANA_TYPES_H */

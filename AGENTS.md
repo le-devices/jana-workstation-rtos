@@ -47,7 +47,7 @@ This file codifies hard-won lessons and non-negotiable architectural invariants 
   and verify **0 SSE/FPU instructions** (`objdump -d`), valid **W^X** + **PVH note**, and empty `nm -u`.
 - **Header isolation:** Never pass `-Iinclude/posix` to host tests, Frama-C, or CBMC — only to freestanding kernel builds (avoids colliding with host libc / Frama-C headers).
 - **Stack discipline:** Never allocate large structs (`jana_mc_sched_state_t`, `jana_mc_schedule_config_t`) on the stack; use `static` storage to respect `-Wstack-usage=1024 -Werror`.
-- **Coverage & zero dead code:** Maintain >= 95% (target **100%**) `gcov` line coverage across all 7 verified modules (`kernel/tsp_sched.c`, `kernel/mc_sched.c`, `kernel/space_part.c`, `kernel/spsc_ring.c`, `posix/posix_time.c`, `posix/posix_pthread.c`, `shell/jana_shell.c`).
+- **Coverage & zero dead code:** Maintain >= 95% (target **100%**) `gcov` line coverage across all 10 verified modules (`kernel/tsp_sched.c`, `kernel/mc_sched.c`, `kernel/space_part.c`, `kernel/spsc_ring.c`, `kernel/ivshmem_ipc.c`, `kernel/slot_loader.c`, `posix/posix_time.c`, `posix/posix_pthread.c`, `posix/posix_ipc.c`, `shell/jana_shell.c`).
 
 ## 5. Brand, Dual-Licensing & Traceability Boundaries
 

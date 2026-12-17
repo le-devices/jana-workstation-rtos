@@ -1,16 +1,28 @@
 /**
  * @file posix_api.c
  * @brief Entry points padrão POSIX.1-2017 (freestanding) delegando ao núcleo verificado.
- * @req HLR-POSIX-001, HLR-POSIX-002, HLR-POSIX-003, HLR-POSIX-004, HLR-MC-003, HLR-SAFE-001
- * @llr LLR-POSIX-002, LLR-POSIX-003, LLR-POSIX-004, LLR-MC-004, LLR-PTHREAD-001, LLR-PTHREAD-002, LLR-PTHREAD-003
+ * @req HLR-POSIX-001, HLR-POSIX-002, HLR-POSIX-003, HLR-POSIX-004, HLR-POSIX-005, HLR-IPC-004, HLR-MC-003, HLR-SAFE-001
+ * @llr LLR-POSIX-002, LLR-POSIX-003, LLR-POSIX-004, LLR-MC-004, LLR-PTHREAD-001, LLR-PTHREAD-002, LLR-PTHREAD-003, LLR-IPC-001, LLR-IPC-002, LLR-IPC-003
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <errno.h>
+#include <fcntl.h>
+#include <mqueue.h>
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+
+#define JANA_POSIX_MAX_ACTIVE_MAPS 8U
+
+typedef struct {
+    void *addr;
+    size_t length;
+    uint32_t slot;
+    bool active;
+} jana_posix_map_rec_t;
 
 int32_t jana_errno_storage = 0;
 static uint32_t jana_configured_cores = 2U;
@@ -24,6 +36,10 @@ static jana_posix_clock_t jana_sys_clock = {
 
 static jana_pthread_table_t jana_part_pthreads;
 static pthread_t jana_current_tid = 0U;
+static jana_ipc_table_t jana_ipc_tbl;
+static uint8_t jana_shm_backing[JANA_POSIX_MAX_SHM][JANA_POSIX_SHM_SIZE];
+static uint8_t *jana_shm_ext_ptrs[JANA_POSIX_MAX_SHM];
+static jana_posix_map_rec_t jana_active_maps[JANA_POSIX_MAX_ACTIVE_MAPS];
 
 int jana_posix_system_clock_init(int64_t tick_period_ns)
 {
@@ -391,6 +407,223 @@ int sem_post(sem_t *sem)
     rc = jana_sem_post(&jana_part_pthreads, *sem);
     if (rc != JANA_POSIX_OK) {
         errno = (int32_t)(-rc);
+        return -1;
+    }
+    return 0;
+}
+
+int jana_posix_ipc_reset(void)
+{
+    uint32_t i = 0U;
+    int32_t rc = jana_ipc_table_init(&jana_ipc_tbl);
+    if (rc != JANA_POSIX_OK) {
+        errno = -rc;
+        return -1;
+    }
+    for (i = 0U; i < JANA_POSIX_MAX_SHM; i++) {
+        jana_shm_ext_ptrs[i] = NULL;
+    }
+    for (i = 0U; i < JANA_POSIX_MAX_ACTIVE_MAPS; i++) {
+        jana_active_maps[i].addr = NULL;
+        jana_active_maps[i].length = 0U;
+        jana_active_maps[i].slot = 0U;
+        jana_active_maps[i].active = false;
+    }
+    return 0;
+}
+
+int jana_posix_shm_bind_ivshmem(uint32_t slot, void *bar2_virt, size_t size_bytes)
+{
+    if ((slot >= JANA_POSIX_MAX_SHM) ||
+        (bar2_virt == NULL) ||
+        (size_bytes < (size_t)JANA_POSIX_SHM_SIZE)) {
+        errno = EINVAL;
+        return -1;
+    }
+    jana_shm_ext_ptrs[slot] = (uint8_t *)bar2_virt;
+    return 0;
+}
+
+int shm_open(const char *name, int oflag, mode_t mode)
+{
+    int32_t fd = -1;
+    int32_t rc = 0;
+
+    (void)mode;
+    if (name == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    rc = jana_posix_shm_open(&jana_ipc_tbl, name, (uint32_t)oflag, 0ULL, &fd);
+    if (rc != JANA_POSIX_OK) {
+        errno = -rc;
+        return -1;
+    }
+    return (int)fd;
+}
+
+void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
+{
+    uint32_t slot = 0U;
+    uint32_t off_u32 = 0U;
+    uint32_t rec_idx = JANA_POSIX_MAX_ACTIVE_MAPS;
+    uint32_t i = 0U;
+    int32_t rc = 0;
+    uint8_t *base = NULL;
+    void *mapped = MAP_FAILED;
+
+    if ((addr != NULL) || (offset < 0LL) || (offset >= (off_t)JANA_POSIX_SHM_SIZE)) {
+        errno = EINVAL;
+        return MAP_FAILED;
+    }
+
+    for (i = 0U; i < JANA_POSIX_MAX_ACTIVE_MAPS; i++) {
+        if (!jana_active_maps[i].active) {
+            rec_idx = i;
+            break;
+        }
+    }
+    if (rec_idx >= JANA_POSIX_MAX_ACTIVE_MAPS) {
+        errno = ENOMEM;
+        return MAP_FAILED;
+    }
+
+    rc = jana_posix_shm_mmap(&jana_ipc_tbl, (int32_t)fd, length,
+                             (uint32_t)prot, (uint32_t)flags, (uint32_t)offset,
+                             &slot, &off_u32);
+    if (rc != JANA_POSIX_OK) {
+        errno = -rc;
+        return MAP_FAILED;
+    }
+
+    base = (jana_shm_ext_ptrs[slot] != NULL) ? jana_shm_ext_ptrs[slot] : &jana_shm_backing[slot][0];
+    mapped = (void *)(&base[off_u32]);
+    jana_active_maps[rec_idx].addr = mapped;
+    jana_active_maps[rec_idx].length = length;
+    jana_active_maps[rec_idx].slot = slot;
+    jana_active_maps[rec_idx].active = true;
+    return mapped;
+}
+
+int munmap(void *addr, size_t length)
+{
+    uint32_t i = 0U;
+    int32_t rc = 0;
+
+    if ((addr == NULL) || (addr == MAP_FAILED) || (length == 0U)) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    for (i = 0U; i < JANA_POSIX_MAX_ACTIVE_MAPS; i++) {
+        if (jana_active_maps[i].active &&
+            (jana_active_maps[i].addr == addr) &&
+            (jana_active_maps[i].length == length)) {
+            rc = jana_posix_shm_munmap(&jana_ipc_tbl, jana_active_maps[i].slot, length);
+            if (rc != JANA_POSIX_OK) {
+                errno = -rc;
+                return -1;
+            }
+            jana_active_maps[i].addr = NULL;
+            jana_active_maps[i].length = 0U;
+            jana_active_maps[i].slot = 0U;
+            jana_active_maps[i].active = false;
+            return 0;
+        }
+    }
+
+    errno = EINVAL;
+    return -1;
+}
+
+int close(int fd)
+{
+    int32_t rc = jana_posix_shm_close(&jana_ipc_tbl, (int32_t)fd);
+    if (rc != JANA_POSIX_OK) {
+        errno = -rc;
+        return -1;
+    }
+    return 0;
+}
+
+mqd_t mq_open(const char *name, int oflag, mode_t mode, const struct mq_attr *attr)
+{
+    int32_t mqd = -1;
+    int32_t rc = 0;
+    uint32_t maxmsg = JANA_POSIX_MQ_MAXMSG;
+    uint32_t msgsize = JANA_POSIX_MQ_MSGSIZE;
+
+    (void)mode;
+    if (name == NULL) {
+        errno = EINVAL;
+        return (mqd_t)-1;
+    }
+
+    if (attr != NULL) {
+        if ((attr->mq_maxmsg <= 0LL) || (attr->mq_msgsize <= 0LL) ||
+            (attr->mq_maxmsg > (int64_t)JANA_POSIX_MQ_MAXMSG) ||
+            (attr->mq_msgsize > (int64_t)JANA_POSIX_MQ_MSGSIZE)) {
+            errno = EINVAL;
+            return (mqd_t)-1;
+        }
+        maxmsg = (uint32_t)attr->mq_maxmsg;
+        msgsize = (uint32_t)attr->mq_msgsize;
+    }
+
+    rc = jana_posix_mq_open(&jana_ipc_tbl, name, (uint32_t)oflag, maxmsg, msgsize, &mqd);
+    if (rc != JANA_POSIX_OK) {
+        errno = -rc;
+        return (mqd_t)-1;
+    }
+    return (mqd_t)mqd;
+}
+
+int mq_send(mqd_t mqdes, const char *msg_ptr, size_t msg_len, unsigned int msg_prio)
+{
+    int32_t rc = 0;
+    if (msg_ptr == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    rc = jana_posix_mq_send(&jana_ipc_tbl, (int32_t)mqdes, (const uint8_t *)msg_ptr,
+                            msg_len, (uint32_t)msg_prio);
+    if (rc != JANA_POSIX_OK) {
+        errno = -rc;
+        return -1;
+    }
+    return 0;
+}
+
+ssize_t mq_receive(mqd_t mqdes, char *msg_ptr, size_t msg_len, unsigned int *msg_prio)
+{
+    size_t out_len = 0U;
+    uint32_t prio = 0U;
+    int32_t rc = 0;
+
+    if (msg_ptr == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    rc = jana_posix_mq_receive(&jana_ipc_tbl, (int32_t)mqdes, (uint8_t *)msg_ptr,
+                               msg_len, &out_len, &prio);
+    if (rc != JANA_POSIX_OK) {
+        errno = -rc;
+        return -1;
+    }
+
+    if (msg_prio != NULL) {
+        *msg_prio = (unsigned int)prio;
+    }
+    return (ssize_t)out_len;
+}
+
+int mq_close(mqd_t mqdes)
+{
+    int32_t rc = jana_posix_mq_close(&jana_ipc_tbl, (int32_t)mqdes);
+    if (rc != JANA_POSIX_OK) {
+        errno = -rc;
         return -1;
     }
     return 0;

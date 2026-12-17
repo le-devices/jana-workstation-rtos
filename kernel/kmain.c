@@ -1,21 +1,27 @@
 /**
  * @file kmain.c
- * @brief Ponto de entrada C do kernel JANA RTOS Workstation POSIX Multicore (Milestone 2).
- * @req HLR-SYS-001, HLR-SYS-006, HLR-TSP-SPACE-003, HLR-TSP-SPACE-004, HLR-TSP-SPACE-006, HLR-POSIX-001, HLR-POSIX-002, HLR-POSIX-003, HLR-POSIX-004, HLR-TSP-TIME-006, HLR-MC-002, HLR-MC-003, HLR-MC-004, HLR-MC-005, HLR-SHELL-001, HLR-SHELL-004
+ * @brief Ponto de entrada C do kernel JANA RTOS Workstation POSIX Multicore (Milestone 3).
+ * @req HLR-SYS-001, HLR-SYS-006, HLR-TSP-SPACE-003, HLR-TSP-SPACE-004, HLR-TSP-SPACE-006, HLR-POSIX-001, HLR-POSIX-002, HLR-POSIX-003, HLR-POSIX-004, HLR-POSIX-005, HLR-TSP-TIME-006, HLR-MC-002, HLR-MC-003, HLR-MC-004, HLR-MC-005, HLR-IPC-002, HLR-IPC-003, HLR-IPC-004, HLR-SHELL-001, HLR-SHELL-003, HLR-SHELL-004, HLR-SHELL-005
  * @llr LLR-SCHED-006
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <errno.h>
+#include <fcntl.h>
+#include <mqueue.h>
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "cpu.h"
 #include "io.h"
+#include "jana/ivshmem.h"
+#include "jana/ivshmem_ipc.h"
 #include "jana/mc_sched.h"
 #include "jana/shell.h"
+#include "jana/slot_loader.h"
 #include "jana/space_part.h"
 #include "jana/spsc_ring.h"
 #include "jana/vuart.h"
@@ -107,6 +113,69 @@ static jana_cpu_protections_t g_protections;
 static jana_shell_parsed_t g_shell_parsed;
 static jana_shell_telemetry_t g_shell_telem;
 static char g_shell_out[JANA_SHELL_OUT_MAX];
+static jana_ivshmem_device_t g_ivshmem_dev;
+static jana_ivshmem_wire_t g_ivshmem_wire;
+static jana_slot_table_t g_slot_table;
+static jana_elf64_image_t g_elf_img;
+static uint8_t g_raw_elf[192];
+
+static void jana_wr_le16(uint8_t *buf, uint32_t off, uint16_t val)
+{
+    buf[off] = (uint8_t)(val & 0xFFU);
+    buf[off + 1U] = (uint8_t)((val >> 8U) & 0xFFU);
+}
+
+static void jana_wr_le32(uint8_t *buf, uint32_t off, uint32_t val)
+{
+    buf[off] = (uint8_t)(val & 0xFFU);
+    buf[off + 1U] = (uint8_t)((val >> 8U) & 0xFFU);
+    buf[off + 2U] = (uint8_t)((val >> 16U) & 0xFFU);
+    buf[off + 3U] = (uint8_t)((val >> 24U) & 0xFFU);
+}
+
+static void jana_wr_le64(uint8_t *buf, uint32_t off, uint64_t val)
+{
+    jana_wr_le32(buf, off, (uint32_t)(val & 0xFFFFFFFFULL));
+    jana_wr_le32(buf, off + 4U, (uint32_t)((val >> 32U) & 0xFFFFFFFFULL));
+}
+
+static void jana_build_test_elf64(uint8_t *buf, size_t len, uint64_t slot_base)
+{
+    size_t i = 0U;
+    uint32_t p0 = JANA_ELF_EHDR_SIZE;
+    uint32_t p1 = JANA_ELF_EHDR_SIZE + JANA_ELF_PHDR_SIZE;
+
+    for (i = 0U; i < len; i++) {
+        buf[i] = 0U;
+    }
+
+    jana_wr_le32(buf, 0U, JANA_ELF_MAGIC);
+    buf[4U] = (uint8_t)JANA_ELF_CLASS64;
+    buf[5U] = (uint8_t)JANA_ELF_DATA2LSB;
+    buf[6U] = 1U;
+    jana_wr_le16(buf, 16U, (uint16_t)JANA_ELF_ET_EXEC);
+    jana_wr_le16(buf, 18U, (uint16_t)JANA_ELF_EM_X86_64);
+    jana_wr_le32(buf, 20U, 1U);
+    jana_wr_le64(buf, 24U, slot_base + 0x100ULL);
+    jana_wr_le64(buf, 32U, (uint64_t)JANA_ELF_EHDR_SIZE);
+    jana_wr_le16(buf, 52U, (uint16_t)JANA_ELF_EHDR_SIZE);
+    jana_wr_le16(buf, 54U, (uint16_t)JANA_ELF_PHDR_SIZE);
+    jana_wr_le16(buf, 56U, 2U);
+
+    /* PHDR 0: RX code segment */
+    jana_wr_le32(buf, p0 + 0U, JANA_ELF_PT_LOAD);
+    jana_wr_le32(buf, p0 + 4U, JANA_ELF_PF_R | JANA_ELF_PF_X);
+    jana_wr_le64(buf, p0 + 16U, slot_base);
+    jana_wr_le64(buf, p0 + 32U, 0x1000ULL);
+    jana_wr_le64(buf, p0 + 40U, 0x1000ULL);
+
+    /* PHDR 1: RW data segment */
+    jana_wr_le32(buf, p1 + 0U, JANA_ELF_PT_LOAD);
+    jana_wr_le32(buf, p1 + 4U, JANA_ELF_PF_R | JANA_ELF_PF_W);
+    jana_wr_le64(buf, p1 + 16U, slot_base + 0x10000ULL);
+    jana_wr_le64(buf, p1 + 32U, 0x1000ULL);
+    jana_wr_le64(buf, p1 + 40U, 0x2000ULL);
+}
 
 static void jana_kprint(const char *msg)
 {
@@ -375,6 +444,237 @@ static bool jana_test_ring3_shell(const struct timespec *now)
     return true;
 }
 
+static bool jana_test_ivshmem_and_ipc(void)
+{
+    jana_ivshmem_pci_bars_t sim_bars = { 0 };
+    jana_ivshmem_msg_t tx = { 0 };
+    jana_ivshmem_msg_t rx = { 0 };
+    struct mq_attr attr = { .mq_flags = 0, .mq_maxmsg = 4, .mq_msgsize = 16, .mq_curmsgs = 0 };
+    uint64_t bar_phys = 0ULL;
+    uint64_t bar_size = 0ULL;
+    bool is64 = false;
+    bool pci_present = false;
+    int shm_fd = -1;
+    void *mapped = NULL;
+    volatile uint8_t *shm_bytes = NULL;
+    mqd_t mqd = (mqd_t)-1;
+    char mq_tx[8] = "M3_PING";
+    char mq_rx[16] = { 0 };
+    unsigned int mq_prio = 0U;
+    ssize_t rbytes = 0;
+
+    if (jana_ivshmem_probe_pci(&g_ivshmem_dev) != JANA_OK) {
+        return false;
+    }
+    pci_present = g_ivshmem_dev.present;
+    if (pci_present && (jana_ivshmem_validate_bars(&g_ivshmem_dev.bars) != JANA_OK)) {
+        return false;
+    }
+
+    if (jana_ivshmem_decode_bar_pair(0U, 0U, 0U, 0U, &bar_phys, &bar_size, &is64) != JANA_OK) {
+        return false;
+    }
+    if (is64 || (bar_phys != 0ULL) || (bar_size != 0ULL)) {
+        return false;
+    }
+
+    if (jana_ivshmem_decode_bar_pair(0x20000004U, 0x00000001U, 0xFFF0000CU, 0xFFFFFFFFU,
+                                     &bar_phys, &bar_size, &is64) != JANA_OK) {
+        return false;
+    }
+    if (!is64 || (bar_phys != 0x0000000120000000ULL) || (bar_size != 0x100000ULL)) {
+        return false;
+    }
+
+    if (jana_ivshmem_decode_bar_pair(0xFEBC0000U, 0U, 0xFFFFFF00U, 0U,
+                                     &bar_phys, &bar_size, &is64) != JANA_OK) {
+        return false;
+    }
+    if (is64 || (bar_phys != 0xFEBC0000ULL) || (bar_size != 256ULL)) {
+        return false;
+    }
+
+    sim_bars.bar0_phys = bar_phys;
+    sim_bars.bar0_size = bar_size;
+    sim_bars.bar2_phys = 0x20000000ULL;
+    sim_bars.bar2_size = 0x00100000ULL;
+    sim_bars.vendor_id = JANA_PCI_VENDOR_REDHAT;
+    sim_bars.device_id = JANA_PCI_DEVICE_IVSHMEM;
+
+    if (jana_ivshmem_init_from_bars(&g_ivshmem_dev, &sim_bars, 1U) != JANA_OK) {
+        return false;
+    }
+    sim_bars.bar2_phys = bar_phys;
+    if (jana_ivshmem_validate_bars(&sim_bars) != JANA_ERR_INVALID_ARG) {
+        return false;
+    }
+    if (jana_ivshmem_build_doorbell(1U, 0U) != 0x00010000U) {
+        return false;
+    }
+
+    if (jana_ivshmem_wire_init(&g_ivshmem_wire) != JANA_OK) {
+        return false;
+    }
+    if (jana_ivshmem_wire_validate(&g_ivshmem_wire) != JANA_OK) {
+        return false;
+    }
+
+    tx.seq = 1ULL;
+    tx.msg_type = 0x31U;
+    tx.payload_bytes = 16U;
+    tx.words[0] = 0xCAFEBABE12345678ULL;
+    tx.words[1] = 0x00000000DEADBEEFULL;
+
+    if (jana_ivshmem_send(&g_ivshmem_wire, JANA_IVSHMEM_DIR_RTOS_TO_LINUX, &tx) != JANA_OK) {
+        return false;
+    }
+    if (jana_ivshmem_recv(&g_ivshmem_wire, JANA_IVSHMEM_DIR_RTOS_TO_LINUX, &rx) != JANA_OK) {
+        return false;
+    }
+    if ((rx.words[0] != tx.words[0]) || (rx.words[1] != tx.words[1])) {
+        return false;
+    }
+
+    if (jana_ivshmem_send(&g_ivshmem_wire, JANA_IVSHMEM_DIR_LINUX_TO_RTOS, &tx) != JANA_OK) {
+        return false;
+    }
+    if (jana_ivshmem_recv(&g_ivshmem_wire, JANA_IVSHMEM_DIR_LINUX_TO_RTOS, &rx) != JANA_OK) {
+        return false;
+    }
+    if (jana_ivshmem_pulse_heartbeat(&g_ivshmem_wire) != JANA_OK) {
+        return false;
+    }
+
+    if (jana_posix_ipc_reset() != 0) {
+        return false;
+    }
+    shm_fd = shm_open("/hv_shm", O_CREAT | O_EXCL | O_RDWR, 0U);
+    if (shm_fd < 0) {
+        return false;
+    }
+    if (mmap(NULL, JANA_PAGE_SIZE, PROT_WRITE | PROT_EXEC, MAP_SHARED, shm_fd, 0) != MAP_FAILED) {
+        return false;
+    }
+    mapped = mmap(NULL, JANA_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+    if (mapped == MAP_FAILED) {
+        return false;
+    }
+    shm_bytes = (volatile uint8_t *)mapped;
+    shm_bytes[0] = 0x5AU;
+    if (shm_bytes[0] != 0x5AU) {
+        return false;
+    }
+    if ((munmap(mapped, JANA_PAGE_SIZE) != 0) || (close(shm_fd) != 0)) {
+        return false;
+    }
+
+    mqd = mq_open("/hv_mq", O_CREAT | O_EXCL | O_RDWR, 0U, &attr);
+    if (mqd < (mqd_t)0) {
+        return false;
+    }
+    if (mq_send(mqd, mq_tx, 8U, 5U) != 0) {
+        return false;
+    }
+    rbytes = mq_receive(mqd, mq_rx, sizeof(mq_rx), &mq_prio);
+    if ((rbytes != 8) || (mq_prio != 5U) || (mq_rx[0] != 'M') || (mq_rx[6] != 'G')) {
+        return false;
+    }
+    if (mq_close(mqd) != 0) {
+        return false;
+    }
+
+    jana_kprint("[JANA] M3 ivshmem_probe=");
+    jana_kprint(pci_present ? "PCI" : "FALLBACK");
+    jana_kprint(" spsc_wire=OK shm_mq=OK\n");
+    return true;
+}
+
+static bool jana_test_slot_loader_and_shell_m3(void)
+{
+    static const char *const m3_cmds[8] = {
+        "mode",
+        "app install 0",
+        "mode maint",
+        "app install 0",
+        "app start 0",
+        "app stop 0",
+        "app uninstall 0",
+        "mode op"
+    };
+    static const uint32_t expected_states[8] = {
+        JANA_SLOT_EMPTY,
+        JANA_SLOT_EMPTY,
+        JANA_SLOT_EMPTY,
+        JANA_SLOT_INSTALLED,
+        JANA_SLOT_RUNNING,
+        JANA_SLOT_INSTALLED,
+        JANA_SLOT_EMPTY,
+        JANA_SLOT_EMPTY
+    };
+    uint64_t tag = 0ULL;
+    size_t raw_len = (size_t)JANA_ELF_EHDR_SIZE + (2U * (size_t)JANA_ELF_PHDR_SIZE);
+    uint32_t i = 0U;
+
+    if (jana_slot_table_init(&g_slot_table, 4U, JANA_MODE_OPERATIONAL) != JANA_OK) {
+        return false;
+    }
+
+    jana_build_test_elf64(g_raw_elf, sizeof(g_raw_elf), JANA_SLOT_PHYS_START);
+    if (jana_slot_parse_elf64(g_raw_elf, raw_len, 1ULL, &g_elf_img) != JANA_OK) {
+        return false;
+    }
+    tag = jana_slot_compute_integrity(&g_elf_img);
+    if (tag == 0ULL) {
+        return false;
+    }
+    g_elf_img.integrity_tag = tag;
+
+    if (jana_slot_install(&g_slot_table, 0U, &g_elf_img, JANA_CAP_READ) != JANA_ERR_DENIED) {
+        return false;
+    }
+
+    for (i = 0U; i < 8U; i++) {
+        size_t cmd_len = jana_kstrlen(m3_cmds[i]);
+        size_t out_len = 0U;
+        if (jana_shell_parse_line(m3_cmds[i], cmd_len, &g_shell_parsed) != JANA_OK) {
+            return false;
+        }
+        if (jana_shell_dispatch(&g_shell_parsed, &g_slot_table, &g_elf_img,
+                                &g_shell_telem, g_shell_out, JANA_SHELL_OUT_MAX,
+                                &out_len) != JANA_OK) {
+            return false;
+        }
+        if (out_len == 0U) {
+            return false;
+        }
+        if (g_slot_table.slots[0].state != expected_states[i]) {
+            return false;
+        }
+        if ((i == 1U) && ((g_shell_out[0] != 'e') || (g_shell_out[5] != 'd'))) {
+            return false;
+        }
+        if ((i == 3U) && ((g_shell_out[0] != 'o') || (g_shell_out[1] != 'k'))) {
+            return false;
+        }
+        jana_kprint("[SHELL-M3] ");
+        jana_kprint(g_shell_out);
+    }
+
+    if ((g_slot_table.op_mode != JANA_MODE_OPERATIONAL) ||
+        (g_slot_table.slots[0].state != JANA_SLOT_EMPTY) ||
+        (!g_slot_table.slots[0].quiesced) ||
+        (g_slot_table.slots[0].ipc_cap_mask != 0U) ||
+        (g_slot_table.slots[0].scrub_count != 1U) ||
+        (g_slot_table.backing[0].ram_words[0] != 0ULL) ||
+        (g_slot_table.backing[0].pml4_entries[0] != 0ULL) ||
+        (g_slot_table.backing[0].saved_regs[0] != 0ULL)) {
+        return false;
+    }
+
+    jana_kprint("[JANA] M3 slot_loader=OK maint_gate=OK scrub_zero=OK\n");
+    return true;
+}
+
 static bool jana_run_selftest(void)
 {
     struct timespec res = { .tv_sec = 0, .tv_nsec = 0 };
@@ -465,6 +765,12 @@ static bool jana_run_selftest(void)
     if (!jana_test_ring3_shell(&now)) {
         return false;
     }
+    if (!jana_test_ivshmem_and_ipc()) {
+        return false;
+    }
+    if (!jana_test_slot_loader_and_shell_m3()) {
+        return false;
+    }
 
     return true;
 }
@@ -474,7 +780,7 @@ void jana_kmain(void)
     bool ok = false;
 
     (void)jana_vuart_init();
-    jana_kprint("\n=== JANA RTOS Workstation (x86_64 Long Mode / CAST-32A M2) ===\n");
+    jana_kprint("\n=== JANA RTOS Workstation (x86_64 Long Mode / Milestone 3) ===\n");
 
     ok = jana_run_selftest();
     if (ok) {

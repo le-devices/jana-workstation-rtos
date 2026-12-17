@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # JANA RTOS Workstation — Safety-Critical POSIX Time-and-Space Partitioned RTOS
 
 **JANA RTOS Workstation** é um **microkernel de separação** (*Separation Microkernel*) RTOS **POSIX Multicore** *freestanding* (**IEEE 1003.1-2017 / IEEE 1003.13 PSE51 + subconjunto determinístico PSE52**, alinhado ao perfil **FACE Safety Base**) para arquitetura **x86_64**, desenvolvido sob metodologia **Spec-Driven Development (SDD)** com foco em certificação **DO-178C DAL-A + DO-333 (Métodos Formais) + CAST-32A / AMC 20-193 (Multicore)** e arquitetura **Time and Space Partitioning (TSP / ARINC 653 Sup. 5)**.
@@ -38,23 +39,23 @@ jana-rtos/
 ├── NOTICE                          # Fronteira explícita excluindo certification/
 ├── docs/
 │   ├── README.md                   # Documentação pública de arquitetura e uso (Apache-2.0)
-│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1+M2: padrões, anti-padrões e evoluções)
+│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1+M2+M3: padrões, anti-padrões e evoluções)
 ├── configs/acrn/                   # Referência de cenário híbrido ACRN XML
-├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, SPSC, POSIX, Shell)
-├── include/posix/                  # Headers padrão POSIX freestanding (errno.h, time.h, sched.h, unistd.h, pthread.h, semaphore.h)
-├── kernel/                         # Núcleo do RTOS (tsp_sched.c, mc_sched.c, space_part.c, spsc_ring.c verificados, kmain.c)
-├── posix/                          # Camada POSIX determinística formalmente verificada (posix_time.c, posix_pthread.c, posix_io.c, posix_api.c)
+├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, IVSHMEM, Slot Loader, POSIX, Shell)
+├── include/posix/                  # Headers padrão POSIX freestanding (errno.h, fcntl.h, mqueue.h, sys/mman.h, time.h, sched.h, unistd.h, pthread.h, semaphore.h)
+├── kernel/                         # Núcleo do RTOS (tsp_sched.c, mc_sched.c, space_part.c, spsc_ring.c, ivshmem_ipc.c, slot_loader.c verificados, kmain.c)
+├── posix/                          # Camada POSIX determinística formalmente verificada (posix_time.c, posix_pthread.c, posix_ipc.c, posix_io.c, posix_api.c)
 ├── shell/                          # Partição isolada de Shell de Manutenção Ring 3 formalmente verificada (jana_shell.c)
 ├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH), GDT Ring 3/TSS, HAL WP/NXE/SMEP/SMAP e SMP LAPIC
-├── drivers/                        # Driver vUART 16550 com polling limitado
+├── drivers/                        # Drivers vUART 16550 e PCI IVSHMEM hv-land (vuart.c, ivshmem.c)
 ├── tests/                          # Testes unitários no host + cobertura gcov
 ├── scripts/                        # Setup WSL2 e pipeline de build/verificação (build_and_verify.py, wp_tool.py)
 ├── Makefile                        # Alvos padronizados de build, provas formais e análise estática
 ├── Dockerfile                      # Ambiente reprodutível com todo o toolchain de verificação
 └── certification/                  # [RESTRITO / PROPRIETÁRIO] Pacote de Certificação DO-178C / DO-333 para clientes
-    ├── LICENSE-PROPRIETARY.txt
+    ├── LICENSE-PROPRIETETARY.txt
     ├── docs/                       # PSAC, HLR, LLR, Formal Spec, Coding Standard, RTM
-    ├── specs/tla/                  # Especificações formais em TLA+ (TspScheduler, MulticoreTspScheduler, SpscRing, SpaceIsolation)
+    ├── specs/tla/                  # Especificações formais em TLA+ (TspScheduler, MulticoreTspScheduler, SpscRing, SpaceIsolation, IvshmemIpc, SlotLifecycle)
     ├── verification/               # Drivers Frama-C EVA, harness CBMC e regras MISRA cppcheck
     └── scripts/                    # Auditoria de rastreabilidade bidirecional (check_traceability.py)
 ```

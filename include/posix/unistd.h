@@ -13,7 +13,10 @@
 
 #include "jana/posix/jana_unistd.h"
 
+#ifndef JANA_SSIZE_T_DEFINED
+#define JANA_SSIZE_T_DEFINED
 typedef int64_t ssize_t;
+#endif
 
 #define STDOUT_FILENO        JANA_STDOUT_FILENO
 #define STDERR_FILENO        JANA_STDERR_FILENO
@@ -21,6 +24,7 @@ typedef int64_t ssize_t;
 #define _SC_NPROCESSORS_ONLN JANA_SC_NPROCESSORS_ONLN
 
 ssize_t write(int fd, const void *buf, size_t count);
+int close(int fd);
 int64_t sysconf(int name);
 int jana_posix_set_core_count(uint32_t configured_cores);
 

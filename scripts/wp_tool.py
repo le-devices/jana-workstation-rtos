@@ -32,8 +32,11 @@ DEFAULT_SOURCES = [
     "kernel/mc_sched.c",
     "kernel/space_part.c",
     "kernel/spsc_ring.c",
+    "kernel/ivshmem_ipc.c",
+    "kernel/slot_loader.c",
     "posix/posix_time.c",
     "posix/posix_pthread.c",
+    "posix/posix_ipc.c",
     "shell/jana_shell.c",
 ]
 DEFAULT_CACHE_DIR = pathlib.Path.home() / ".cache" / "jana-wp"

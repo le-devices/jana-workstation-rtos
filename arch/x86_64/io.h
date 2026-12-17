@@ -1,10 +1,10 @@
 /**
  * @file io.h
  * @brief Primitivas isoladas de I/O em portas x86_64.
- * @req HLR-SYS-004, HLR-SAFE-001
- * @llr LLR-VUART-001
+ * @req HLR-SYS-004, HLR-SAFE-001, HLR-IPC-002
+ * @llr LLR-VUART-001, LLR-IVSHMEM-001
  *
- * Desvio MISRA DEV-001: Uso isolado de __asm__ volatile para instruções inb/outb
+ * Desvio MISRA DEV-001: Uso isolado de __asm__ volatile para instruções inb/outb/inl/outl
  * sem equivalente em C11 padrão.
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -22,6 +22,18 @@ static inline uint8_t jana_inb(uint16_t port)
 {
     uint8_t value = 0U;
     __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
+static inline void jana_outl(uint16_t port, uint32_t value)
+{
+    __asm__ volatile("outl %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static inline uint32_t jana_inl(uint16_t port)
+{
+    uint32_t value = 0U;
+    __asm__ volatile("inl %1, %0" : "=a"(value) : "Nd"(port));
     return value;
 }
 
