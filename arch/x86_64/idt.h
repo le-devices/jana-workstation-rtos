@@ -1,8 +1,8 @@
 /**
  * @file idt.h
- * @brief Tabela IDT estática de 256 entradas x86_64 (#DE/#UD/#DF/#GP/#PF, IST1) e despacho ao Health Monitor (M4).
+ * @brief Tabela IDT estática de 256 entradas x86_64 (#DE/#UD/#DF/#GP/#PF, IST1, int 0x80 DPL=3) e despacho ao Health Monitor (M4/M5).
  * @req HLR-SAFE-005, HLR-SYS-003, HLR-SYS-004, HLR-SYS-006, HLR-SAFE-001
- * @llr LLR-IDT-001, LLR-IDT-002
+ * @llr LLR-IDT-001, LLR-IDT-002, LLR-ARCH-003
  * SPDX-License-Identifier: Apache-2.0
  */
 #ifndef JANA_ARCH_X86_64_IDT_H
@@ -17,11 +17,18 @@
 #define JANA_IDT_VEC_GP         13U
 #define JANA_IDT_VEC_PF         14U
 #define JANA_IDT_VEC_IRQ0       32U
+#define JANA_IDT_VEC_SYSCALL    128U
 #define JANA_IDT_VEC_DEFAULT    255U
 
 #define JANA_IDT_ATTR_INT_GATE  0x8EU
+#define JANA_IDT_ATTR_USER_GATE 0xEEU
 #define JANA_IDT_IST_NONE       0U
 #define JANA_IDT_IST_DF         1U
+
+#define JANA_RING3_SYSCALL_PING 1ULL
+#define JANA_RING3_SYSCALL_DONE 2ULL
+#define JANA_RING3_ARG_MAGIC    0x4A414E41ULL
+#define JANA_RING3_PING_MAGIC   0x52334F4BULL
 
 typedef struct {
     uint16_t offset_lo;
@@ -62,8 +69,11 @@ jana_status_t jana_idt_init(jana_hm_state_t *hm, uint32_t active_partition_id);
 void jana_idt_set_active_partition(uint32_t partition_id);
 void jana_idt_arm_ud_selftest(bool enable);
 bool jana_idt_ud_selftest_caught(void);
+void jana_idt_arm_ring3_selftest(bool enable);
+bool jana_idt_ring3_selftest_passed(void);
 uint32_t jana_idt_get_irq0_count(void);
 uint32_t jana_idt_get_last_action(void);
 void jana_idt_dispatch(jana_isr_frame_t *frame);
+bool jana_arch_enter_ring3_selftest(uint64_t user_rip, uint64_t user_rsp);
 
 #endif /* JANA_ARCH_X86_64_IDT_H */

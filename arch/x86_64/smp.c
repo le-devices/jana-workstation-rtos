@@ -7,6 +7,7 @@
  */
 #include "smp.h"
 #include "cpu.h"
+#include "io.h"
 
 #define JANA_SMP_ADDR_SHIFT_HI 32U
 #define JANA_SMP_ADDR_MASK_LO  0xFFFFFFFFULL
@@ -29,6 +30,27 @@
 #define JANA_TSS_SHIFT_24      24U
 #define JANA_TSS_SHIFT_40      40U
 #define JANA_TSS_SHIFT_56      56U
+#define JANA_PT_ENTRIES        512U
+#define JANA_USER_PAGE_SIZE    4096U
+#define JANA_USER_PDPT_IDX     1U
+#define JANA_LAPIC_PD_IDX      503U
+#define JANA_LAPIC_PTE_FLAGS   0x000000000000009BULL
+#define JANA_PTE_BIT_NX        0x8000000000000000ULL
+#define JANA_PTE_USER_RX       0x0000000000000005ULL
+#define JANA_PTE_USER_RW       0x0000000000000007ULL
+#define JANA_PAGE_ADDR_MASK    0x000FFFFFFFFFF000ULL
+#define JANA_USER_CODE_VADDR   0x40000000ULL
+#define JANA_USER_STACK_TOP    0x40001FF0ULL
+#define JANA_USER_STUB_BYTES   25U
+
+#if !defined(__FRAMAC__) && !defined(CBMC) && !defined(__CPPCHECK__)
+#define JANA_PAGE_ALIGN _Alignas(4096)
+#else
+#define JANA_PAGE_ALIGN
+#endif
+
+extern uint64_t boot_pdpt[JANA_PT_ENTRIES];
+extern uint64_t boot_pd_mmio[JANA_PT_ENTRIES];
 
 static JANA_CACHELINE_ALIGN jana_per_core_hw_t g_per_core_hw[JANA_MAX_CORES];
 
@@ -224,5 +246,88 @@ jana_status_t jana_lapic_build_ipi_icr(uint32_t apic_id,
 
     *out_icr_hi = apic_id << JANA_LAPIC_DEST_SHIFT;
     *out_icr_lo = JANA_LAPIC_DELIV_FIXED | JANA_LAPIC_LEVEL_ASSERT | (uint32_t)vector;
+    return JANA_OK;
+}
+
+jana_status_t jana_arch_map_lapic_mmio(bool nxe_enabled, uint32_t *out_lapic_ver)
+{
+    uint64_t pde = JANA_LAPIC_BASE_PHYS | JANA_LAPIC_PTE_FLAGS;
+    uint64_t cr3 = 0ULL;
+
+    if (out_lapic_ver == NULL) {
+        return JANA_ERR_NULL_PTR;
+    }
+
+    if (nxe_enabled) {
+        pde |= JANA_PTE_BIT_NX;
+    }
+    boot_pd_mmio[JANA_LAPIC_PD_IDX] = pde;
+
+    cr3 = jana_cpu_read_cr3();
+    jana_cpu_write_cr3(cr3);
+
+    if (boot_pd_mmio[JANA_LAPIC_PD_IDX] != pde) {
+        return JANA_ERR_NOT_INITIALIZED;
+    }
+
+    *out_lapic_ver = jana_mmio_read32(JANA_LAPIC_BASE_PHYS + (uint64_t)JANA_LAPIC_REG_VERSION);
+    return JANA_OK;
+}
+
+jana_status_t jana_arch_map_user_selftest_pages(bool nxe_enabled,
+                                                uint64_t *out_user_rip,
+                                                uint64_t *out_user_rsp)
+{
+    static JANA_PAGE_ALIGN uint64_t g_user_pd[JANA_PT_ENTRIES];
+    static JANA_PAGE_ALIGN uint64_t g_user_pt[JANA_PT_ENTRIES];
+    static JANA_PAGE_ALIGN uint8_t g_user_code_page[JANA_USER_PAGE_SIZE];
+    static JANA_PAGE_ALIGN uint8_t g_user_stack_page[JANA_USER_PAGE_SIZE];
+    static const uint8_t r3_stub[JANA_USER_STUB_BYTES] = {
+        0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, /* movl $1, %eax */
+        0xBFU, 0x41U, 0x4EU, 0x41U, 0x4AU, /* movl $0x4A414E41, %edi */
+        0x57U,                             /* pushq %rdi */
+        0x5FU,                             /* popq %rdi */
+        0xCDU, 0x80U,                      /* int $0x80 (PING) */
+        0x89U, 0xC7U,                      /* movl %eax, %edi */
+        0xB8U, 0x02U, 0x00U, 0x00U, 0x00U, /* movl $2, %eax */
+        0xCDU, 0x80U,                      /* int $0x80 (DONE) */
+        0xEBU, 0xFEU                       /* jmp . */
+    };
+    uint32_t i = 0U;
+    uintptr_t pd_addr = (uintptr_t)&g_user_pd[0];
+    uintptr_t pt_addr = (uintptr_t)&g_user_pt[0];
+    uintptr_t code_addr = (uintptr_t)&g_user_code_page[0];
+    uintptr_t stack_addr = (uintptr_t)&g_user_stack_page[0];
+    uint64_t cr3 = 0ULL;
+
+    if ((out_user_rip == NULL) || (out_user_rsp == NULL)) {
+        return JANA_ERR_NULL_PTR;
+    }
+
+    for (i = 0U; i < JANA_PT_ENTRIES; i++) {
+        g_user_pd[i] = 0ULL;
+        g_user_pt[i] = 0ULL;
+    }
+    for (i = 0U; i < JANA_USER_PAGE_SIZE; i++) {
+        g_user_code_page[i] = 0U;
+        g_user_stack_page[i] = 0U;
+    }
+    for (i = 0U; i < JANA_USER_STUB_BYTES; i++) {
+        g_user_code_page[i] = r3_stub[i];
+    }
+
+    g_user_pt[0] = ((uint64_t)code_addr & JANA_PAGE_ADDR_MASK) | JANA_PTE_USER_RX;
+    g_user_pt[1] = ((uint64_t)stack_addr & JANA_PAGE_ADDR_MASK) | JANA_PTE_USER_RW;
+    if (nxe_enabled) {
+        g_user_pt[1] |= JANA_PTE_BIT_NX;
+    }
+    g_user_pd[0] = ((uint64_t)pt_addr & JANA_PAGE_ADDR_MASK) | JANA_PTE_USER_RW;
+    boot_pdpt[JANA_USER_PDPT_IDX] = ((uint64_t)pd_addr & JANA_PAGE_ADDR_MASK) | JANA_PTE_USER_RW;
+
+    cr3 = jana_cpu_read_cr3();
+    jana_cpu_write_cr3(cr3);
+
+    *out_user_rip = JANA_USER_CODE_VADDR;
+    *out_user_rsp = JANA_USER_STACK_TOP;
     return JANA_OK;
 }

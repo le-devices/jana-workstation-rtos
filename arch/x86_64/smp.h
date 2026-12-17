@@ -1,8 +1,8 @@
 /**
  * @file smp.h
- * @brief Descritores estáticos SMP por núcleo (alinhados a 64B, GDT gravável, TSS64+IST1, PML4) e LAPIC ICR.
- * @req HLR-MC-004, HLR-MC-005, HLR-SYS-003, HLR-SYS-004, HLR-SAFE-001, HLR-SAFE-005
- * @llr LLR-SMP-001, LLR-SMP-002
+ * @brief Descritores estáticos SMP por núcleo (alinhados a 64B, GDT gravável, TSS64+IST1, PML4) e LAPIC MMIO/ICR.
+ * @req HLR-MC-004, HLR-MC-005, HLR-SYS-003, HLR-SYS-004, HLR-SYS-006, HLR-SAFE-001, HLR-SAFE-005
+ * @llr LLR-SMP-001, LLR-SMP-002, LLR-ARCH-003
  * SPDX-License-Identifier: Apache-2.0
  */
 #ifndef JANA_ARCH_X86_64_SMP_H
@@ -19,10 +19,14 @@
 #define JANA_GDT_SEL_KCODE       0x08U
 #define JANA_GDT_SEL_KDATA       0x10U
 #define JANA_GDT_SEL_UCODE       0x18U
+#define JANA_GDT_SEL_UCODE_R3    0x1BU
 #define JANA_GDT_SEL_UDATA       0x20U
+#define JANA_GDT_SEL_UDATA_R3    0x23U
 #define JANA_GDT_SEL_TSS         0x28U
 
 #define JANA_LAPIC_BASE_PHYS     0xFEE00000ULL
+#define JANA_LAPIC_REG_ID        0x020U
+#define JANA_LAPIC_REG_VERSION   0x030U
 #define JANA_LAPIC_REG_ICR_LO    0x300U
 #define JANA_LAPIC_REG_ICR_HI    0x310U
 #define JANA_LAPIC_DELIV_FIXED   0x00000000U
@@ -78,5 +82,10 @@ jana_status_t jana_lapic_build_ipi_icr(uint32_t apic_id,
                                        uint8_t vector,
                                        uint32_t *out_icr_hi,
                                        uint32_t *out_icr_lo);
+
+jana_status_t jana_arch_map_lapic_mmio(bool nxe_enabled, uint32_t *out_lapic_ver);
+jana_status_t jana_arch_map_user_selftest_pages(bool nxe_enabled,
+                                                uint64_t *out_user_rip,
+                                                uint64_t *out_user_rsp);
 
 #endif /* JANA_ARCH_X86_64_SMP_H */

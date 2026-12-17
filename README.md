@@ -8,7 +8,7 @@
 - **Zero Alocação Dinâmica (Todas as Fases):** Proibição absoluta de *heap*, `malloc`/`free`/`alloca` ou VLAs em boot ou runtime — toda a memória é estaticamente dimensionada e pré-alocada.
 - **Isolamento Extremo entre Aplicações:** Espaços de endereçamento PML4 disjuntos (`NX`/`SMEP`/`SMAP`), zero memória compartilhada implícita por padrão, IPC exclusivamente via canais estáticos por capacidades, sanitização de contexto/TLB na troca de partição e isolamento de cache via Intel CAT + alinhamento de 64 bytes.
 - **Shell de Manutenção e Diagnóstico em Ring 3:** Partição de manutenção isolada (M2+) para debug fino determinístico e gestão `install`/`uninstall` de aplicações em **slots estáticos pré-alocados** (sem *heap*) sob modo `MAINTENANCE`, com sanitização integral de RAM e PML4 na desinstalação.
-- **IDE Completa de Desenvolvimento (JANA Studio — M5/M6):** Ambiente integrado na *Service VM* Linux/host (`HLR-IDE-001`..`004`) reunindo editor SDD/C11/ACSL/TLA+, painel de provas formais (`wp_tool.py`, EVA, CBMC, TLC, MISRA, MC/DC, rastreabilidade), visualizador gráfico de *Major Frames* TSP/Multicore, terminal do Shell Ring 3, deploy via IVSHMEM em slots estáticos e depuração QEMU/GDB/ACRN.
+- **IDE Completa de Desenvolvimento (JANA Studio — M6):** Ambiente integrado na *Service VM* Linux/host (`HLR-IDE-001`..`004`) reunindo editor SDD/C11/ACSL/TLA+, painel de provas formais (`wp_tool.py`, EVA, CBMC, TLC, MISRA, MC/DC, rastreabilidade), visualizador gráfico de *Major Frames* TSP/Multicore, terminal do Shell Ring 3, deploy via IVSHMEM em slots estáticos e depuração QEMU/GDB/ACRN.
 
 O sistema foi projetado para operar como **Pre-launched Real-Time VM** no **ACRN Hypervisor (Hybrid Scenario)** em conjunto com uma **Service VM Linux Workstation**, comunicando-se via **IVSHMEM (`hv-land`)** e **vUART**.
 
@@ -39,23 +39,23 @@ jana-rtos/
 ├── NOTICE                          # Fronteira explícita excluindo certification/
 ├── docs/
 │   ├── README.md                   # Documentação pública de arquitetura e uso (Apache-2.0)
-│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1+M2+M3+M4: padrões, anti-padrões e evoluções)
-├── configs/acrn/                   # Referência de cenário híbrido ACRN XML
-├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, HM, Power, IVSHMEM, Slot Loader, POSIX, Shell)
+│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1..M5: padrões, anti-padrões e evoluções)
+├── configs/acrn/                   # Perfis ACRN Hybrid Scenario XML (referência padrão + VT-d opcional)
+├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, HM, Power, IVSHMEM, Drivers Ring 3 VT-d, Slot Loader, POSIX, Shell)
 ├── include/posix/                  # Headers padrão POSIX freestanding (errno.h, fcntl.h, mqueue.h, sys/mman.h, time.h, sched.h, unistd.h, pthread.h, semaphore.h)
 ├── kernel/                         # Núcleo do RTOS (tsp_sched.c, mc_sched.c, space_part.c, spsc_ring.c, ivshmem_ipc.c, slot_loader.c, hm.c, power_mgr.c verificados, kmain.c)
 ├── posix/                          # Camada POSIX determinística formalmente verificada (posix_time.c, posix_pthread.c, posix_ipc.c, posix_io.c, posix_api.c)
 ├── shell/                          # Partição isolada de Shell de Manutenção Ring 3 formalmente verificada (jana_shell.c)
-├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH), GDT/TSS64 graváveis por núcleo, IDT 256 entradas (isr.S/idt.c), HAL WP/NXE/SMEP/SMAP/HLT e SMP LAPIC
-├── drivers/                        # Drivers vUART 16550 e PCI IVSHMEM hv-land (vuart.c, ivshmem.c)
-├── tests/                          # Testes unitários no host + cobertura gcov
-├── scripts/                        # Setup WSL2 e pipeline de build/verificação (build_and_verify.py, wp_tool.py)
+├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH, LAPIC MMIO), GDT/TSS64 graváveis por núcleo, IDT + syscall int 0x80 & transição Ring 3 iretq (isr.S/idt.c), HAL WP/NXE/SMEP/SMAP/HLT e SMP LAPIC
+├── drivers/                        # Drivers vUART, PCI IVSHMEM e partições isoladas Ring 3 VT-d (ring3_eth.c, ring3_vtd_io.c, ring3_nvme.c)
+├── tests/                          # Testes unitários no host + cobertura gcov/MC-DC (-fcondition-coverage)
+├── scripts/                        # Setup WSL2, validador XML ACRN (validate_acrn_xml.py) e pipeline de build/verificação (build_and_verify.py, wp_tool.py)
 ├── Makefile                        # Alvos padronizados de build, provas formais e análise estática
 ├── Dockerfile                      # Ambiente reprodutível com todo o toolchain de verificação
 └── certification/                  # [RESTRITO / PROPRIETÁRIO] Pacote de Certificação DO-178C / DO-333 para clientes
     ├── LICENSE-PROPRIETETARY.txt
-    ├── docs/                       # PSAC, HLR, LLR, Formal Spec, Coding Standard, RTM, Análise Estática WCET
-    ├── specs/tla/                  # Especificações formais em TLA+ (TspScheduler, MulticoreTspScheduler, SpscRing, SpaceIsolation, IvshmemIpc, SlotLifecycle, HealthMonitor, PowerManager)
+    ├── docs/                       # PSAC, HLR, LLR, Formal Spec, Coding Standard, RTM, Análise Estática WCET, Relatório MC/DC (07-mcdc-coverage-report.md)
+    ├── specs/tla/                  # Especificações formais em TLA+ (TspScheduler, MulticoreTspScheduler, SpscRing, SpaceIsolation, IvshmemIpc, SlotLifecycle, HealthMonitor, PowerManager, Ring3NetDriver, Ring3StorageVtd)
     ├── verification/               # Drivers Frama-C EVA, harness CBMC e regras MISRA cppcheck
     └── scripts/                    # Auditoria de rastreabilidade bidirecional (check_traceability.py)
 ```

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-JANA RTOS Workstation - Pipeline Mestre de Build e Verificação (Milestone 4).
+JANA RTOS Workstation - Pipeline Mestre de Build e Verificação (Milestone 5).
 @req HLR-TSP-SPACE-005
 SPDX-License-Identifier: Apache-2.0
 
@@ -95,6 +95,9 @@ VERIFIED_C_SOURCES = [
     "posix/posix_pthread.c",
     "posix/posix_ipc.c",
     "shell/jana_shell.c",
+    "drivers/ring3_eth.c",
+    "drivers/ring3_vtd_io.c",
+    "drivers/ring3_nvme.c",
 ]
 
 KERNEL_C_SOURCES = [
@@ -115,6 +118,9 @@ KERNEL_C_SOURCES = [
     "shell/jana_shell.c",
     "drivers/vuart.c",
     "drivers/ivshmem.c",
+    "drivers/ring3_eth.c",
+    "drivers/ring3_vtd_io.c",
+    "drivers/ring3_nvme.c",
     "arch/x86_64/smp.c",
     "arch/x86_64/idt.c",
 ]
@@ -135,6 +141,9 @@ STATIC_CHECK_SOURCES = [
     "shell/jana_shell.c",
     "drivers/vuart.c",
     "drivers/ivshmem.c",
+    "drivers/ring3_eth.c",
+    "drivers/ring3_vtd_io.c",
+    "drivers/ring3_nvme.c",
     "arch/x86_64/smp.c",
     "arch/x86_64/idt.c",
 ]
@@ -244,7 +253,7 @@ def stage_kernel_build() -> None:
 
 def stage_host_tests(log: list[str]) -> None:
     t0 = time.monotonic()
-    log.append("\n=== [2/6] Testes Unitários no Host + Cobertura gcov ===")
+    log.append("\n=== [2/6] Testes Unitários no Host + Cobertura gcov & MC/DC (-fcondition-coverage) ===")
     HOST_DIR.mkdir(parents=True, exist_ok=True)
     for f in HOST_DIR.glob("*"):
         f.unlink()
@@ -255,6 +264,7 @@ def stage_host_tests(log: list[str]) -> None:
         *COMMON_WARNINGS,
         "-fprofile-arcs",
         "-ftest-coverage",
+        "-fcondition-coverage",
         "-Iinclude",
         *VERIFIED_C_SOURCES,
         "tests/test_tsp_sched.c",
@@ -267,8 +277,9 @@ def stage_host_tests(log: list[str]) -> None:
     try:
         for src in VERIFIED_C_SOURCES:
             gcda = HOST_DIR / f"test_tsp_sched-{pathlib.Path(src).stem}.gcda"
-            gcov_proc = run_cmd(["gcov", "-b", str(gcda)], cwd=REPO_ROOT, log=log)
+            gcov_proc = run_cmd(["gcov", "-b", "-c", "-g", str(gcda)], cwd=REPO_ROOT, log=log)
             coverage_pct: float | None = None
+            mcdc_pct: float | None = None
             for line in gcov_proc.stdout.splitlines():
                 if "Lines executed:" in line:
                     m = re.search(r"Lines executed:([0-9.]+)%", line)
@@ -276,14 +287,23 @@ def stage_host_tests(log: list[str]) -> None:
                         coverage_pct = float(m.group(1))
                         if coverage_pct < 95.0:
                             raise RuntimeError(f"Cobertura insuficiente em {src}: {line}")
+                if "Condition outcomes covered:" in line:
+                    mc = re.search(r"Condition outcomes covered:([0-9.]+)%", line)
+                    if mc:
+                        mcdc_pct = float(mc.group(1))
             if coverage_pct is None:
                 raise RuntimeError(f"gcov não reportou 'Lines executed:' para {src}!")
+            if mcdc_pct is None:
+                raise RuntimeError(f"gcov -g não reportou 'Condition outcomes covered:' para {src}!")
+            if mcdc_pct < 85.0:
+                raise RuntimeError(f"Cobertura MC/DC insuficiente em {src}: {mcdc_pct:.2f}% (< 85%)")
+            log.append(f"[GCOV-MCDC] {src:<26} lines={coverage_pct:6.2f}% | cond_mcdc={mcdc_pct:6.2f}%")
     finally:
         for gcov_file in REPO_ROOT.glob("*.gcov"):
             gcov_file.replace(HOST_DIR / gcov_file.name)
 
     elapsed = time.monotonic() - t0
-    log.append(f"[PASS] Testes unitários e cobertura gcov (>=95%) aprovados ({elapsed:.2f}s).")
+    log.append(f"[PASS] Testes unitários, cobertura gcov (>=95%) e MC/DC (-fcondition-coverage) aprovados ({elapsed:.2f}s).")
 
 
 def stage_framac_wp(
@@ -369,14 +389,16 @@ def stage_framac_eva(log: list[str]) -> None:
 
 def stage_traceability(log: list[str]) -> None:
     t0 = time.monotonic()
-    log.append("\n=== [5/6] Verificação de Rastreabilidade Bidirecional ===")
+    log.append("\n=== [5/6] Verificação de Rastreabilidade Bidirecional + Perfis ACRN XML ===")
+    acrn_validator = SCRIPTS_DIR / "validate_acrn_xml.py"
+    run_cmd(["python3", str(acrn_validator)], log=log)
     trace_script = CERT_ROOT / "scripts" / "check_traceability.py"
     if not trace_script.exists():
         log.append("[SKIP] Pacote certification/ ausente (modo open source público).")
         return
     run_cmd(["python3", str(trace_script)], log=log)
     elapsed = time.monotonic() - t0
-    log.append(f"[PASS] Rastreabilidade verificada ({elapsed:.2f}s).")
+    log.append(f"[PASS] Rastreabilidade e XML ACRN verificados ({elapsed:.2f}s).")
 
 
 def substage_cppcheck(log: list[str]) -> str | None:
@@ -560,6 +582,8 @@ def substage_tlc(log: list[str]) -> str | None:
         ("SlotLifecycle.tla", "SlotLifecycle.cfg"),
         ("HealthMonitor.tla", "HealthMonitor.cfg"),
         ("PowerManager.tla", "PowerManager.cfg"),
+        ("Ring3NetDriver.tla", "Ring3NetDriver.cfg"),
+        ("Ring3StorageVtd.tla", "Ring3StorageVtd.cfg"),
     ]
     if not (CERT_ROOT / "specs" / "tla" / "TspScheduler.tla").exists():
         log.append("[SKIP] Especificações TLA+ ausentes (modo open source público).")
@@ -706,13 +730,13 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 4: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 5: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
-        print(f"JANA RTOS Workstation Milestone 4: 6/6 GATES APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
+        print(f"JANA RTOS Workstation Milestone 5: 6/6 GATES APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
     print("========================================================")
     return 0
 

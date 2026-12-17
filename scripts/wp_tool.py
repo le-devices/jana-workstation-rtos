@@ -40,6 +40,9 @@ DEFAULT_SOURCES = [
     "posix/posix_pthread.c",
     "posix/posix_ipc.c",
     "shell/jana_shell.c",
+    "drivers/ring3_eth.c",
+    "drivers/ring3_vtd_io.c",
+    "drivers/ring3_nvme.c",
 ]
 DEFAULT_CACHE_DIR = pathlib.Path.home() / ".cache" / "jana-wp"
 PROVER_PRIORITY = ("z3", "cvc5", "cvc4", "alt-ergo")

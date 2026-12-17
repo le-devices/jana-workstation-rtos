@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  JANA RTOS Workstation - Perfil Opcional com Intel VT-d Passthrough para I/O Crítico (Milestone 5)
+  SPDX-License-Identifier: Apache-2.0
+  Rastreabilidade: HLR-SYS-002, HLR-SYS-005, HLR-SYS-006, HLR-SYS-007, HLR-PWR-002, HLR-IO-001, HLR-IO-002
+
+  Nota Arquitetural:
+    - O perfil padrão permanente do produto continua sendo configs/acrn/hybrid_scenario_reference.xml
+      (SSD/NVMe principal, GPU, rede comum e USB genérico na Service VM Linux + IVSHMEM hv-land).
+    - Este perfil opcional atribui controladores PCIe fisicamente separados à Pre-launched RT-VM
+      via Intel VT-d (IOMMU), executados exclusivamente em partições de driver isoladas em Ring 3
+      (zero driver de rede/bloco/USB na TCB Ring 0):
+        1. Ethernet dedicada (HLR-IO-001) — Ring 3 driver partition (drivers/ring3_eth.c)
+        2. USB xHCI restrito / I/O industrial opcional (HLR-IO-002) — Ring 3 allowlist estática (drivers/ring3_vtd_io.c)
+        3. NVMe secundário bruto opcional (HLR-SYS-007) — Ring 3 LBA circular log (drivers/ring3_nvme.c)
+-->
+<acrn-config>
+  <hv>
+    <FEATURES>
+      <RDT>
+        <RDT_ENABLED>y</RDT_ENABLED>
+        <CDP_ENABLED>n</CDP_ENABLED>
+        <!-- Intel CAT: CLOS 0 para Linux Service VM, CLOS 1 reservado para JANA RT-VM -->
+        <CLOS_MASK>0x0ff</CLOS_MASK>
+        <CLOS_MASK>0xf00</CLOS_MASK>
+      </RDT>
+      <POWER_MANAGEMENT>
+        <!-- HLR-PWR-002: P-state fixo sem DVFS/Turbo/HWP e teto de C-state por núcleo -->
+        <HWP_ENABLED>n</HWP_ENABLED>
+        <TURBO_ENABLED>n</TURBO_ENABLED>
+        <RTVM_FIXED_PSTATE_LOCKED>y</RTVM_FIXED_PSTATE_LOCKED>
+        <RTVM_MAX_CSTATE>C1E</RTVM_MAX_CSTATE>
+        <PACKAGE_CSTATE_LIMIT>C0</PACKAGE_CSTATE_LIMIT>
+      </POWER_MANAGEMENT>
+      <IVSHMEM>
+        <IVSHMEM_ENABLED>y</IVSHMEM_ENABLED>
+        <IVSHMEM_REGION>
+          <NAME>hv:/jana_ipc_shm</NAME>
+          <IVSHMEM_SIZE>2</IVSHMEM_SIZE>
+          <IVSHMEM_VMS>
+            <IVSHMEM_VM>
+              <VM_NAME>JANA_RTOS</VM_NAME>
+              <VBDF>00:08.0</VBDF>
+            </IVSHMEM_VM>
+            <IVSHMEM_VM>
+              <VM_NAME>ACRN_Service_VM</VM_NAME>
+              <VBDF>00:08.0</VBDF>
+            </IVSHMEM_VM>
+          </IVSHMEM_VMS>
+        </IVSHMEM_REGION>
+      </IVSHMEM>
+    </FEATURES>
+  </hv>
+
+  <vm id="0">
+    <load_order>PRE_LAUNCHED_VM</load_order>
+    <name>JANA_RTOS</name>
+    <vm_type>RTVM</vm_type>
+    <lapic_passthrough>y</lapic_passthrough>
+    <cpu_affinity>
+      <pcpu>
+        <pcpu_id>2</pcpu_id>
+        <real_time_vcpu>y</real_time_vcpu>
+        <clos>1</clos>
+      </pcpu>
+      <pcpu>
+        <pcpu_id>3</pcpu_id>
+        <real_time_vcpu>y</real_time_vcpu>
+        <clos>1</clos>
+      </pcpu>
+    </cpu_affinity>
+    <memory>
+      <hpa_region>
+        <start_hpa>0x100000000</start_hpa>
+        <size_hpa>256</size_hpa>
+      </hpa_region>
+    </memory>
+    <os_config>
+      <name>JANA_RTOS</name>
+      <kern_type>KERNEL_ELF</kern_type>
+      <kern_mod>jana_rtos_mod</kern_mod>
+      <kern_load_addr>0x100000</kern_load_addr>
+      <kern_entry_addr>0x100000</kern_entry_addr>
+    </os_config>
+    <console_vuart id="0">
+      <base>0x3F8</base>
+    </console_vuart>
+    <communication_vuart id="1">
+      <base>0x2F8</base>
+      <target_vm_id>1</target_vm_id>
+      <target_uart_id>1</target_uart_id>
+    </communication_vuart>
+    <pci_devs>
+      <pci_dev>
+        <bdf>02:00.0</bdf>
+        <role>CRITICAL_ETHERNET_TSN</role>
+        <req>HLR-IO-001</req>
+        <vtd_iommu_group>10</vtd_iommu_group>
+        <msix>y</msix>
+        <ring3_driver_partition>ring3_eth</ring3_driver_partition>
+      </pci_dev>
+      <pci_dev>
+        <bdf>03:00.0</bdf>
+        <role>OPTIONAL_RESTRICTED_XHCI</role>
+        <req>HLR-IO-002</req>
+        <vtd_iommu_group>11</vtd_iommu_group>
+        <msix>y</msix>
+        <ring3_driver_partition>ring3_vtd_io</ring3_driver_partition>
+      </pci_dev>
+      <pci_dev>
+        <bdf>04:00.0</bdf>
+        <role>OPTIONAL_SECONDARY_NVME_RAW_LBA</role>
+        <req>HLR-SYS-007</req>
+        <vtd_iommu_group>12</vtd_iommu_group>
+        <msix>y</msix>
+        <ring3_driver_partition>ring3_nvme</ring3_driver_partition>
+      </pci_dev>
+    </pci_devs>
+  </vm>
+
+  <vm id="1">
+    <load_order>SERVICE_VM</load_order>
+    <name>ACRN_Service_VM</name>
+    <cpu_affinity>
+      <pcpu>
+        <pcpu_id>0</pcpu_id>
+        <clos>0</clos>
+      </pcpu>
+      <pcpu>
+        <pcpu_id>1</pcpu_id>
+        <clos>0</clos>
+      </pcpu>
+    </cpu_affinity>
+    <communication_vuart id="1">
+      <base>0x2F8</base>
+      <target_vm_id>0</target_vm_id>
+      <target_uart_id>1</target_uart_id>
+    </communication_vuart>
+    <pci_devs>
+      <pci_dev>
+        <bdf>00:02.0</bdf>
+        <role>WORKSTATION_GPU</role>
+        <vtd_iommu_group>1</vtd_iommu_group>
+      </pci_dev>
+      <pci_dev>
+        <bdf>00:14.0</bdf>
+        <role>WORKSTATION_USB_XHCI</role>
+        <vtd_iommu_group>2</vtd_iommu_group>
+      </pci_dev>
+      <pci_dev>
+        <bdf>01:00.0</bdf>
+        <role>PRIMARY_WORKSTATION_NVME</role>
+        <vtd_iommu_group>3</vtd_iommu_group>
+      </pci_dev>
+      <pci_dev>
+        <bdf>00:1f.6</bdf>
+        <role>WORKSTATION_GENERIC_NIC</role>
+        <vtd_iommu_group>4</vtd_iommu_group>
+      </pci_dev>
+    </pci_devs>
+  </vm>
+</acrn-config>

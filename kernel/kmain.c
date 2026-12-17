@@ -1,8 +1,8 @@
 /**
  * @file kmain.c
- * @brief Ponto de entrada C do kernel JANA RTOS Workstation POSIX Multicore (Milestone 4).
- * @req HLR-SYS-001, HLR-SYS-006, HLR-TSP-SPACE-003, HLR-TSP-SPACE-004, HLR-TSP-SPACE-006, HLR-POSIX-001, HLR-POSIX-002, HLR-POSIX-003, HLR-POSIX-004, HLR-POSIX-005, HLR-TSP-TIME-006, HLR-MC-002, HLR-MC-003, HLR-MC-004, HLR-MC-005, HLR-IPC-002, HLR-IPC-003, HLR-IPC-004, HLR-SHELL-001, HLR-SHELL-003, HLR-SHELL-004, HLR-SHELL-005, HLR-SAFE-005, HLR-IO-003, HLR-PWR-001, HLR-PWR-003
- * @llr LLR-SCHED-006, LLR-HM-001, LLR-HM-002, LLR-HM-003, LLR-HM-004, LLR-PWR-001, LLR-PWR-002, LLR-PWR-003, LLR-IDT-001, LLR-IDT-002, LLR-SHELL-005
+ * @brief Ponto de entrada C do kernel JANA RTOS Workstation POSIX Multicore (Milestone 5).
+ * @req HLR-SYS-001, HLR-SYS-002, HLR-SYS-006, HLR-SYS-007, HLR-TSP-SPACE-003, HLR-TSP-SPACE-004, HLR-TSP-SPACE-006, HLR-POSIX-001, HLR-POSIX-002, HLR-POSIX-003, HLR-POSIX-004, HLR-POSIX-005, HLR-TSP-TIME-006, HLR-MC-002, HLR-MC-003, HLR-MC-004, HLR-MC-005, HLR-IPC-002, HLR-IPC-003, HLR-IPC-004, HLR-SHELL-001, HLR-SHELL-003, HLR-SHELL-004, HLR-SHELL-005, HLR-SAFE-005, HLR-IO-001, HLR-IO-002, HLR-IO-003, HLR-PWR-001, HLR-PWR-002, HLR-PWR-003
+ * @llr LLR-SCHED-006, LLR-HM-001, LLR-HM-002, LLR-HM-003, LLR-HM-004, LLR-PWR-001, LLR-PWR-002, LLR-PWR-003, LLR-IDT-001, LLR-IDT-002, LLR-SHELL-005, LLR-ARCH-003, LLR-ETH-001, LLR-ETH-002, LLR-ETH-003, LLR-VTDIO-001, LLR-VTDIO-002, LLR-NVME-001, LLR-NVME-002, LLR-NVME-003
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <errno.h>
@@ -22,11 +22,14 @@
 #include "jana/ivshmem.h"
 #include "jana/ivshmem_ipc.h"
 #include "jana/mc_sched.h"
+#include "jana/net_eth.h"
+#include "jana/nvme_raw.h"
 #include "jana/power_mgr.h"
 #include "jana/shell.h"
 #include "jana/slot_loader.h"
 #include "jana/space_part.h"
 #include "jana/spsc_ring.h"
+#include "jana/vtd_io.h"
 #include "jana/vuart.h"
 #include "smp.h"
 
@@ -126,6 +129,9 @@ static jana_hm_state_t g_hm_state;
 static jana_hm_hb_t g_hm_hb;
 static jana_pwr_config_t g_pwr_cfg;
 static jana_pwr_state_t g_pwr_state;
+static jana_eth_state_t g_eth_state;
+static jana_vtd_io_state_t g_vtd_io_state;
+static jana_nvme_state_t g_nvme_state;
 
 static void jana_wr_le16(uint8_t *buf, uint32_t off, uint16_t val)
 {
@@ -903,6 +909,165 @@ static bool jana_test_power_mgr_and_halt(void)
     return true;
 }
 
+static bool jana_test_m5_ring3_hw_and_vtd_drivers(void)
+{
+    uint32_t lapic_ver = 0U;
+    uint64_t user_rip = 0ULL;
+    uint64_t user_rsp = 0ULL;
+    static const jana_eth_vtd_config_t eth_cfg = {
+        .bar0_mmio_phys = 0xFEBC0000ULL,
+        .bar0_mmio_size = 0x00010000ULL,
+        .dma_region_base = 0x10000000ULL,
+        .dma_region_size = 0x00040000ULL,
+        .qbv_cycle_ns = 1000000ULL,
+        .qbv_gate_open_ns = 100000ULL,
+        .qbv_gate_close_ns = 600000ULL,
+        .partition_id = 1U,
+        .partition_ring = JANA_RING3_USER,
+        .iommu_domain_id = 10U,
+        .pci_bdf = 0x0200U,
+        .vendor_id = 0x8086U,
+        .device_id = 0x15F2U,
+        .msix_enabled = true,
+        .tsn_ptp_enabled = true
+    };
+    static const jana_vtd_io_config_t vtd_cfg = {
+        .allowlist = {
+            { .endpoint_mask = 0x0FU, .vendor_id = 0x1234U, .product_id = 0x5678U }
+        },
+        .mmio_base_phys = 0xFEBD0000ULL,
+        .mmio_size = 0x00010000ULL,
+        .dma_base_phys = 0x11000000ULL,
+        .dma_size = 0x00020000ULL,
+        .partition_id = 2U,
+        .partition_ring = JANA_RING3_USER,
+        .iommu_domain_id = 11U,
+        .num_allowed = 1U,
+        .reserved_u32 = 0U,
+        .dynamic_hotplug_disabled = true,
+        .reserved0 = 0U,
+        .reserved1 = 0U,
+        .reserved2 = 0U
+    };
+    static const jana_nvme_vtd_config_t nvme_cfg = {
+        .bar0_mmio_phys = 0xFEBE0000ULL,
+        .bar0_mmio_size = 0x00010000ULL,
+        .dma_base_phys = 0x12000000ULL,
+        .dma_size = 0x00020000ULL,
+        .lba_window_start = 1024ULL,
+        .lba_window_count = 16ULL,
+        .partition_id = 2U,
+        .partition_ring = JANA_RING3_USER,
+        .iommu_domain_id = 12U,
+        .pci_bdf = 0x0400U,
+        .is_secondary_controller = true,
+        .dynamic_fs_disabled = true
+    };
+    jana_eth_payload_t eth_pl = { .words = { 0x1122334455667788ULL, 0xCAFEBABE00000001ULL, 0ULL, 0ULL } };
+    jana_eth_payload_t eth_rx_pl = { 0 };
+    jana_eth_desc_t eth_desc = { 0 };
+    uint32_t allow_slot = 0U;
+    jana_vtd_xfer_req_t xreq = {
+        .dma_offset = 0ULL,
+        .length_bytes = 64U,
+        .endpoint_mask = 0x03U,
+        .vendor_id = 0x1234U,
+        .product_id = 0x5678U,
+        .direction = JANA_VTD_DIR_IN,
+        .valid = false,
+        .reserved0 = 0U,
+        .reserved1 = 0U
+    };
+    jana_vtd_xfer_req_t xdone = { 0 };
+    uint64_t nv_lba = 0ULL;
+    uint64_t nv_seq = 0ULL;
+    jana_nvme_cqe_t nv_cqe = { 0 };
+    jana_nvme_log_record_t nv_rec = { 0 };
+
+    if (jana_arch_map_lapic_mmio(g_protections.nxe_enabled, &lapic_ver) != JANA_OK) {
+        return false;
+    }
+    if (lapic_ver == 0U) {
+        return false;
+    }
+
+    if (jana_arch_map_user_selftest_pages(g_protections.nxe_enabled, &user_rip, &user_rsp) != JANA_OK) {
+        return false;
+    }
+    jana_idt_arm_ring3_selftest(true);
+    if (!jana_arch_enter_ring3_selftest(user_rip, user_rsp)) {
+        return false;
+    }
+    if (!jana_idt_ring3_selftest_passed()) {
+        return false;
+    }
+
+    /* HLR-IO-001: Ring 3 Dedicated Critical Ethernet (TSN/PTP + fail-operational when Linux down) */
+    if (jana_eth_init(&g_eth_state, &eth_cfg) != JANA_OK) {
+        return false;
+    }
+    if (jana_eth_tx_enqueue(&g_eth_state, 50000ULL, 0ULL, 128U, 5U, &eth_pl) != JANA_ERR_DENIED) {
+        return false;
+    }
+    if (jana_eth_set_linux_status(&g_eth_state, false) != JANA_OK) {
+        return false;
+    }
+    if ((jana_eth_tx_enqueue(&g_eth_state, 200000ULL, 0ULL, 128U, 5U, &eth_pl) != JANA_OK) ||
+        (jana_eth_tx_complete(&g_eth_state, &eth_desc) != JANA_OK) ||
+        (eth_desc.seq != 1U)) {
+        return false;
+    }
+    if ((jana_eth_rx_push(&g_eth_state, 250000ULL, 4096ULL, 128U, 5U, &eth_pl) != JANA_OK) ||
+        (jana_eth_rx_poll(&g_eth_state, &eth_desc, &eth_rx_pl) != JANA_OK) ||
+        (eth_rx_pl.words[0] != eth_pl.words[0])) {
+        return false;
+    }
+
+    /* HLR-IO-002 (Optional): Ring 3 Restricted xHCI / VT-d Allowlist */
+    if (jana_vtd_io_init(&g_vtd_io_state, &vtd_cfg) != JANA_OK) {
+        return false;
+    }
+    if (jana_vtd_io_authorize_device(&g_vtd_io_state, 0x9999U, 0x1111U, 0x01U, &allow_slot) != JANA_ERR_DENIED) {
+        return false;
+    }
+    if ((jana_vtd_io_authorize_device(&g_vtd_io_state, 0x1234U, 0x5678U, 0x03U, &allow_slot) != JANA_OK) ||
+        (allow_slot != 0U) ||
+        (g_vtd_io_state.rejected_hotplug_count != 1U)) {
+        return false;
+    }
+    if ((jana_vtd_io_submit_xfer(&g_vtd_io_state, &xreq) != JANA_OK) ||
+        (jana_vtd_io_complete_xfer(&g_vtd_io_state, &xdone) != JANA_OK) ||
+        (xdone.length_bytes != 64U)) {
+        return false;
+    }
+
+    /* HLR-SYS-007 (Optional): Ring 3 Secondary NVMe Raw-LBA Circular Log */
+    if (jana_nvme_init(&g_nvme_state, &nvme_cfg) != JANA_OK) {
+        return false;
+    }
+    if ((jana_nvme_append_log(&g_nvme_state, 0xAAAABBBBCCCCDDDDULL, 0x1111222233334444ULL,
+                              0ULL, &nv_lba, &nv_seq) != JANA_OK) ||
+        (nv_lba != 1024ULL) ||
+        (nv_seq != 1ULL)) {
+        return false;
+    }
+    if ((jana_nvme_complete_io(&g_nvme_state, &nv_cqe) != JANA_OK) ||
+        (nv_cqe.lba != nv_lba) ||
+        (nv_cqe.seq_tag != nv_seq)) {
+        return false;
+    }
+    if ((jana_nvme_read_log_by_lba(&g_nvme_state, nv_lba, 0ULL, &nv_rec) != JANA_OK) ||
+        (nv_rec.w0 != 0xAAAABBBBCCCCDDDDULL)) {
+        return false;
+    }
+    if (jana_nvme_read_log_by_lba(&g_nvme_state, 2000ULL, 0ULL, &nv_rec) != JANA_ERR_INVALID_ARG) {
+        return false;
+    }
+
+    jana_kprint("[JANA] M5 lapic_mmio=OK ring3_iretq_int80=OK r3_eth=OK r3_vtd_io=OK r3_nvme=OK\n");
+    return true;
+}
+
 static bool jana_run_selftest(void)
 {
     struct timespec res = { .tv_sec = 0, .tv_nsec = 0 };
@@ -1007,6 +1172,9 @@ static bool jana_run_selftest(void)
     if (!jana_test_power_mgr_and_halt()) {
         return false;
     }
+    if (!jana_test_m5_ring3_hw_and_vtd_drivers()) {
+        return false;
+    }
     if (!jana_test_ring3_shell(&now)) {
         return false;
     }
@@ -1019,7 +1187,7 @@ void jana_kmain(void)
     bool ok = false;
 
     (void)jana_vuart_init();
-    jana_kprint("\n=== JANA RTOS Workstation (x86_64 Long Mode / Milestone 4) ===\n");
+    jana_kprint("\n=== JANA RTOS Workstation (x86_64 Long Mode / Milestone 5) ===\n");
 
     ok = jana_run_selftest();
     if (ok) {

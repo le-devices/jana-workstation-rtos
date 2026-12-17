@@ -31,7 +31,10 @@ VERIFIED_SRCS := \
 	posix/posix_time.c \
 	posix/posix_pthread.c \
 	posix/posix_ipc.c \
-	shell/jana_shell.c
+	shell/jana_shell.c \
+	drivers/ring3_eth.c \
+	drivers/ring3_vtd_io.c \
+	drivers/ring3_nvme.c
 
 STATIC_SRCS := \
 	$(VERIFIED_SRCS) \
@@ -61,6 +64,9 @@ OBJS := \
 	$(OBJ_DIR)/jana_shell.o \
 	$(OBJ_DIR)/vuart.o \
 	$(OBJ_DIR)/ivshmem.o \
+	$(OBJ_DIR)/ring3_eth.o \
+	$(OBJ_DIR)/ring3_vtd_io.o \
+	$(OBJ_DIR)/ring3_nvme.o \
 	$(OBJ_DIR)/smp.o \
 	$(OBJ_DIR)/idt.o
 
@@ -128,6 +134,15 @@ $(OBJ_DIR)/vuart.o: drivers/vuart.c | $(OBJ_DIR)
 $(OBJ_DIR)/ivshmem.o: drivers/ivshmem.c | $(OBJ_DIR)
 	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
 
+$(OBJ_DIR)/ring3_eth.o: drivers/ring3_eth.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/ring3_vtd_io.o: drivers/ring3_vtd_io.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
+$(OBJ_DIR)/ring3_nvme.o: drivers/ring3_nvme.c | $(OBJ_DIR)
+	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
+
 $(OBJ_DIR)/smp.o: arch/x86_64/smp.c | $(OBJ_DIR)
 	$(CC) $(WARN_FLAGS) $(FREE_FLAGS) -Iinclude -Iinclude/posix -Iarch/x86_64 -c $< -o $@
 
@@ -141,10 +156,10 @@ $(KERNEL_ELF): $(OBJS) arch/x86_64/linker.ld
 
 test: | $(HOST_DIR)
 	rm -f $(HOST_DIR)/*.gcda $(HOST_DIR)/*.gcno $(HOST_DIR)/*.gcov
-	$(CC) $(WARN_FLAGS) -fprofile-arcs -ftest-coverage -Iinclude \
+	$(CC) $(WARN_FLAGS) -fprofile-arcs -ftest-coverage -fcondition-coverage -Iinclude \
 		$(VERIFIED_SRCS) tests/test_tsp_sched.c -o $(HOST_DIR)/test_tsp_sched
 	$(HOST_DIR)/test_tsp_sched
-	gcov -b $(HOST_DIR)/*.gcda
+	gcov -b -c -g $(HOST_DIR)/*.gcda
 	mv -f *.gcov $(HOST_DIR)/
 
 framac-wp:
@@ -176,9 +191,10 @@ qemu:
 	$(PYTHON) scripts/build_and_verify.py --only qemu
 
 tlc:
-	$(PYTHON) -c "import subprocess, tempfile; exec(\"with tempfile.TemporaryDirectory(prefix='jana_tlc_') as d:\\n [subprocess.run(['java','-XX:+UseParallelGC','-cp','tools/tla/tla2tools.jar','tlc2.TLC','-cleanup','-metadir',d,'-config',f'certification/specs/tla/{s}.cfg',f'certification/specs/tla/{s}.tla'], check=True) for s in ['TspScheduler','MulticoreTspScheduler','SpscRing','SpaceIsolation','IvshmemIpc','SlotLifecycle','HealthMonitor','PowerManager']]\")"
+	$(PYTHON) -c "import subprocess, tempfile; exec(\"with tempfile.TemporaryDirectory(prefix='jana_tlc_') as d:\\n [subprocess.run(['java','-XX:+UseParallelGC','-cp','tools/tla/tla2tools.jar','tlc2.TLC','-cleanup','-metadir',d,'-config',f'certification/specs/tla/{s}.cfg',f'certification/specs/tla/{s}.tla'], check=True) for s in ['TspScheduler','MulticoreTspScheduler','SpscRing','SpaceIsolation','IvshmemIpc','SlotLifecycle','HealthMonitor','PowerManager','Ring3NetDriver','Ring3StorageVtd']]\")"
 
 trace:
+	$(PYTHON) scripts/validate_acrn_xml.py
 	$(PYTHON) certification/scripts/check_traceability.py
 
 verify:

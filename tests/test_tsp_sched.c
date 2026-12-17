@@ -1,8 +1,8 @@
 /**
  * @file test_tsp_sched.c
- * @brief Suite de testes unitários no host para todos os 10 módulos C verificados (M1+M2+M3).
- * @req HLR-TSP-TIME-001, HLR-TSP-TIME-003, HLR-TSP-TIME-005, HLR-TSP-TIME-006, HLR-TSP-SPACE-003, HLR-TSP-SPACE-004, HLR-TSP-SPACE-006, HLR-POSIX-002, HLR-POSIX-004, HLR-POSIX-005, HLR-MC-001, HLR-MC-002, HLR-MC-003, HLR-MC-005, HLR-IPC-003, HLR-IPC-004, HLR-SHELL-001, HLR-SHELL-002, HLR-SHELL-003, HLR-SHELL-004, HLR-SHELL-005
- * @llr LLR-SCHED-001, LLR-SCHED-002, LLR-SCHED-003, LLR-SCHED-004, LLR-SCHED-005, LLR-POSIX-001, LLR-POSIX-002, LLR-POSIX-003, LLR-MC-001, LLR-MC-002, LLR-MC-003, LLR-MC-004, LLR-SPACE-001, LLR-SPACE-002, LLR-SPACE-003, LLR-SPACE-004, LLR-SPSC-001, LLR-SPSC-002, LLR-PTHREAD-001, LLR-PTHREAD-002, LLR-PTHREAD-003, LLR-SHELL-001, LLR-SHELL-002, LLR-SHELL-003, LLR-SHELL-004, LLR-IVSHMEM-003, LLR-IVSHMEM-004, LLR-IPC-001, LLR-IPC-002, LLR-IPC-003, LLR-SLOT-001, LLR-SLOT-002, LLR-SLOT-003, LLR-SLOT-004
+ * @brief Suite de testes unitários no host para todos os 15 módulos C verificados (M1..M5) + MC/DC.
+ * @req HLR-TSP-TIME-001, HLR-TSP-TIME-003, HLR-TSP-TIME-005, HLR-TSP-TIME-006, HLR-TSP-SPACE-003, HLR-TSP-SPACE-004, HLR-TSP-SPACE-006, HLR-POSIX-002, HLR-POSIX-004, HLR-POSIX-005, HLR-MC-001, HLR-MC-002, HLR-MC-003, HLR-MC-005, HLR-IPC-003, HLR-IPC-004, HLR-SHELL-001, HLR-SHELL-002, HLR-SHELL-003, HLR-SHELL-004, HLR-SHELL-005, HLR-IO-001, HLR-IO-002, HLR-IO-003, HLR-SYS-007, HLR-SAFE-005, HLR-PWR-001, HLR-PWR-002, HLR-PWR-003
+ * @llr LLR-SCHED-001, LLR-SCHED-002, LLR-SCHED-003, LLR-SCHED-004, LLR-SCHED-005, LLR-POSIX-001, LLR-POSIX-002, LLR-POSIX-003, LLR-MC-001, LLR-MC-002, LLR-MC-003, LLR-MC-004, LLR-SPACE-001, LLR-SPACE-002, LLR-SPACE-003, LLR-SPACE-004, LLR-SPSC-001, LLR-SPSC-002, LLR-PTHREAD-001, LLR-PTHREAD-002, LLR-PTHREAD-003, LLR-SHELL-001, LLR-SHELL-002, LLR-SHELL-003, LLR-SHELL-004, LLR-SHELL-005, LLR-IVSHMEM-003, LLR-IVSHMEM-004, LLR-IPC-001, LLR-IPC-002, LLR-IPC-003, LLR-SLOT-001, LLR-SLOT-002, LLR-SLOT-003, LLR-SLOT-004, LLR-HM-001, LLR-HM-002, LLR-HM-003, LLR-HM-004, LLR-PWR-001, LLR-PWR-002, LLR-PWR-003, LLR-ETH-001, LLR-ETH-002, LLR-ETH-003, LLR-VTDIO-001, LLR-VTDIO-002, LLR-NVME-001, LLR-NVME-002, LLR-NVME-003
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <stdio.h>
@@ -12,6 +12,8 @@
 #include "jana/hm.h"
 #include "jana/ivshmem_ipc.h"
 #include "jana/mc_sched.h"
+#include "jana/net_eth.h"
+#include "jana/nvme_raw.h"
 #include "jana/posix/jana_ipc.h"
 #include "jana/posix/jana_pthread.h"
 #include "jana/posix/jana_sched.h"
@@ -23,6 +25,7 @@
 #include "jana/space_part.h"
 #include "jana/spsc_ring.h"
 #include "jana/tsp_sched.h"
+#include "jana/vtd_io.h"
 
 static uint32_t g_tests_run = 0U;
 static uint32_t g_tests_failed = 0U;
@@ -1213,6 +1216,8 @@ static void test_posix_ipc(void)
     ASSERT_TRUE(jana_ipc_table_init(&tbl) == JANA_POSIX_OK);
 
     ASSERT_TRUE(jana_posix_shm_open(NULL, "/s0", JANA_O_CREAT | JANA_O_RDWR, 0ULL, &fd) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_shm_open(&tbl, NULL, JANA_O_CREAT | JANA_O_RDWR, 0ULL, &fd) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_shm_open(&tbl, "/s0", JANA_O_CREAT | JANA_O_RDWR, 0ULL, NULL) == -JANA_EINVAL);
     tbl.initialized = false;
     ASSERT_TRUE(jana_posix_shm_open(&tbl, "/s0", JANA_O_CREAT | JANA_O_RDWR, 0ULL, &fd) == -JANA_EINVAL);
     tbl.initialized = true;
@@ -1223,6 +1228,7 @@ static void test_posix_ipc(void)
 
     ASSERT_TRUE(jana_posix_shm_open(&tbl, "/s0", JANA_O_CREAT | JANA_O_RDWR, 0ULL, &fd) == JANA_POSIX_OK);
     ASSERT_TRUE(jana_posix_shm_open(&tbl, "/s0", JANA_O_CREAT | JANA_O_EXCL | JANA_O_RDWR, 0ULL, &fd) == -JANA_EEXIST);
+    ASSERT_TRUE(jana_posix_shm_open(&tbl, "/s0", JANA_O_CREAT | JANA_O_RDWR, 0ULL, &fd) == JANA_POSIX_OK);
     ASSERT_TRUE(jana_posix_shm_open(&tbl, "/s0", JANA_O_RDWR, 0ULL, &fd) == JANA_POSIX_OK);
     ASSERT_TRUE(jana_posix_shm_open(&tbl, "/s1", JANA_O_CREAT | JANA_O_RDONLY, 0x100000ULL, &fd) == JANA_POSIX_OK);
     ASSERT_TRUE(jana_posix_shm_open(&tbl, "/s2", JANA_O_CREAT | JANA_O_RDWR, 0ULL, &fd) == JANA_POSIX_OK);
@@ -1230,6 +1236,8 @@ static void test_posix_ipc(void)
     ASSERT_TRUE(jana_posix_shm_open(&tbl, "/s4", JANA_O_CREAT | JANA_O_RDWR, 0ULL, &fd) == -JANA_ENOMEM);
 
     ASSERT_TRUE(jana_posix_shm_mmap(NULL, fd, 64U, JANA_PROT_READ, JANA_MAP_SHARED, 0U, &slot, &off) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_shm_mmap(&tbl, fd, 64U, JANA_PROT_READ, JANA_MAP_SHARED, 0U, NULL, &off) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_shm_mmap(&tbl, fd, 64U, JANA_PROT_READ, JANA_MAP_SHARED, 0U, &slot, NULL) == -JANA_EINVAL);
     tbl.initialized = false;
     ASSERT_TRUE(jana_posix_shm_mmap(&tbl, fd, 64U, JANA_PROT_READ, JANA_MAP_SHARED, 0U, &slot, &off) == -JANA_EINVAL);
     tbl.initialized = true;
@@ -1238,16 +1246,27 @@ static void test_posix_ipc(void)
     ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE, 64U, 0x99U, JANA_MAP_SHARED, 0U, &slot, &off) == -JANA_EINVAL);
     ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE, 64U, JANA_PROT_READ, 99U, 0U, &slot, &off) == -JANA_EINVAL);
     ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE, 0U, JANA_PROT_READ, JANA_MAP_SHARED, 0U, &slot, &off) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE, JANA_POSIX_SHM_SIZE + 1U, JANA_PROT_READ, JANA_MAP_SHARED, 0U, &slot, &off) == -JANA_EINVAL);
     ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE, JANA_POSIX_SHM_SIZE, JANA_PROT_READ, JANA_MAP_SHARED, 64U, &slot, &off) == -JANA_EINVAL);
     ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE + 1, 64U, JANA_PROT_WRITE, JANA_MAP_SHARED, 0U, &slot, &off) == -JANA_EACCES);
     ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE, 64U, JANA_PROT_READ | JANA_PROT_WRITE, JANA_MAP_SHARED, 0U, &slot, &off) == JANA_POSIX_OK);
+    ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE, 64U, JANA_PROT_READ, JANA_MAP_PRIVATE, 0U, &slot, &off) == JANA_POSIX_OK);
+    tbl.shm[0].map_count = UINT32_MAX;
+    ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE, 64U, JANA_PROT_READ, JANA_MAP_SHARED, 0U, &slot, &off) == JANA_POSIX_OK);
+    tbl.shm[0].map_count = 1U;
 
     ASSERT_TRUE(jana_posix_shm_munmap(NULL, 0U, 64U) == -JANA_EINVAL);
     tbl.initialized = false;
     ASSERT_TRUE(jana_posix_shm_munmap(&tbl, 0U, 64U) == -JANA_EINVAL);
     tbl.initialized = true;
     ASSERT_TRUE(jana_posix_shm_munmap(&tbl, JANA_POSIX_MAX_SHM, 64U) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_shm_munmap(&tbl, 0U, 0U) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_shm_munmap(&tbl, 0U, JANA_POSIX_SHM_SIZE + 1U) == -JANA_EINVAL);
     ASSERT_TRUE(jana_posix_shm_munmap(&tbl, 1U, 64U) == -JANA_EINVAL);
+    /* Munmap while still open leaves slot in_use */
+    ASSERT_TRUE(jana_posix_shm_munmap(&tbl, 0U, 64U) == JANA_POSIX_OK);
+    ASSERT_TRUE(tbl.shm[0].in_use && (tbl.shm[0].map_count == 0U));
+    ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE, 64U, JANA_PROT_READ, JANA_MAP_SHARED, 0U, &slot, &off) == JANA_POSIX_OK);
 
     ASSERT_TRUE(jana_posix_shm_close(NULL, JANA_POSIX_SHM_FD_BASE) == -JANA_EINVAL);
     tbl.initialized = false;
@@ -1258,10 +1277,32 @@ static void test_posix_ipc(void)
     ASSERT_TRUE(jana_posix_shm_close(&tbl, JANA_POSIX_SHM_FD_BASE) == -JANA_EBADF);
     ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE, 64U, JANA_PROT_READ, JANA_MAP_SHARED, 0U, &slot, &off) == -JANA_EBADF);
     ASSERT_TRUE(jana_posix_shm_munmap(&tbl, 0U, 64U) == JANA_POSIX_OK);
+    ASSERT_TRUE(!tbl.shm[0].in_use);
+    ASSERT_TRUE(jana_posix_shm_munmap(&tbl, 0U, 64U) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_shm_mmap(&tbl, JANA_POSIX_SHM_FD_BASE, 64U, JANA_PROT_READ, JANA_MAP_SHARED, 0U, &slot, &off) == -JANA_EBADF);
+    ASSERT_TRUE(jana_posix_shm_close(&tbl, JANA_POSIX_SHM_FD_BASE) == -JANA_EBADF);
     ASSERT_TRUE(jana_posix_shm_close(&tbl, JANA_POSIX_SHM_FD_BASE + 1) == JANA_POSIX_OK);
+    ASSERT_TRUE(jana_posix_shm_close(&tbl, JANA_POSIX_SHM_FD_BASE + 2) == JANA_POSIX_OK);
+    ASSERT_TRUE(jana_posix_shm_close(&tbl, JANA_POSIX_SHM_FD_BASE + 3) == JANA_POSIX_OK);
+
+    /* Corrupted SHM descriptor invariants */
+    ASSERT_TRUE(jana_posix_shm_open(&tbl, "/s0", JANA_O_CREAT | JANA_O_RDWR, 0ULL, &fd) == JANA_POSIX_OK);
+    tbl.shm[0].size_bytes = 0U;
+    ASSERT_TRUE(jana_posix_shm_close(&tbl, JANA_POSIX_SHM_FD_BASE) == -JANA_EINVAL);
+    tbl.shm[0].size_bytes = JANA_POSIX_SHM_SIZE + 1U;
+    ASSERT_TRUE(jana_posix_shm_close(&tbl, JANA_POSIX_SHM_FD_BASE) == -JANA_EINVAL);
+    tbl.shm[0].size_bytes = JANA_POSIX_SHM_SIZE;
+    tbl.shm[0].name_len = 0U;
+    ASSERT_TRUE(jana_posix_shm_close(&tbl, JANA_POSIX_SHM_FD_BASE) == -JANA_EINVAL);
+    tbl.shm[0].name_len = JANA_POSIX_IPC_NAME_MAX;
+    ASSERT_TRUE(jana_posix_shm_close(&tbl, JANA_POSIX_SHM_FD_BASE) == -JANA_EINVAL);
+    tbl.shm[0].name_len = 3U;
+    ASSERT_TRUE(jana_posix_shm_close(&tbl, JANA_POSIX_SHM_FD_BASE) == JANA_POSIX_OK);
 
     /* Message queues */
     ASSERT_TRUE(jana_posix_mq_open(NULL, "/q0", JANA_O_CREAT | JANA_O_RDWR, 2U, 8U, &mqd) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_mq_open(&tbl, NULL, JANA_O_CREAT | JANA_O_RDWR, 2U, 8U, &mqd) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q0", JANA_O_CREAT | JANA_O_RDWR, 2U, 8U, NULL) == -JANA_EINVAL);
     tbl.initialized = false;
     ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q0", JANA_O_CREAT | JANA_O_RDWR, 2U, 8U, &mqd) == -JANA_EINVAL);
     tbl.initialized = true;
@@ -1269,9 +1310,13 @@ static void test_posix_ipc(void)
     ASSERT_TRUE(jana_posix_mq_open(&tbl, "bad", JANA_O_CREAT | JANA_O_RDWR, 2U, 8U, &mqd) == -JANA_EINVAL);
     ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q0", JANA_O_RDONLY, 2U, 8U, &mqd) == -JANA_ENOENT);
     ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q0", JANA_O_CREAT | JANA_O_RDWR, 0U, 8U, &mqd) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q0", JANA_O_CREAT | JANA_O_RDWR, JANA_POSIX_MQ_MAXMSG + 1U, 8U, &mqd) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q0", JANA_O_CREAT | JANA_O_RDWR, 2U, 0U, &mqd) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q0", JANA_O_CREAT | JANA_O_RDWR, 2U, JANA_POSIX_MQ_MSGSIZE + 1U, &mqd) == -JANA_EINVAL);
 
     ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q0", JANA_O_CREAT | JANA_O_RDWR, 2U, 8U, &mqd) == JANA_POSIX_OK);
     ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q0", JANA_O_CREAT | JANA_O_EXCL | JANA_O_RDWR, 2U, 8U, &mqd) == -JANA_EEXIST);
+    ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q0", JANA_O_CREAT | JANA_O_RDWR, 2U, 8U, &mqd) == JANA_POSIX_OK);
     ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q0", JANA_O_RDWR, 2U, 8U, &mqd) == JANA_POSIX_OK);
     ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q1", JANA_O_CREAT | JANA_O_RDONLY, 2U, 8U, &mqd) == JANA_POSIX_OK);
     ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q2", JANA_O_CREAT | JANA_O_WRONLY, 2U, 8U, &mqd) == JANA_POSIX_OK);
@@ -1279,6 +1324,7 @@ static void test_posix_ipc(void)
     ASSERT_TRUE(jana_posix_mq_open(&tbl, "/q4", JANA_O_CREAT | JANA_O_RDWR, 2U, 8U, &mqd) == -JANA_ENOMEM);
 
     ASSERT_TRUE(jana_posix_mq_send(NULL, JANA_POSIX_MQD_BASE, msg, 8U, 1U) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_mq_send(&tbl, JANA_POSIX_MQD_BASE, NULL, 8U, 1U) == -JANA_EINVAL);
     tbl.initialized = false;
     ASSERT_TRUE(jana_posix_mq_send(&tbl, JANA_POSIX_MQD_BASE, msg, 8U, 1U) == -JANA_EINVAL);
     tbl.initialized = true;
@@ -1290,6 +1336,9 @@ static void test_posix_ipc(void)
     ASSERT_TRUE(jana_posix_mq_send(&tbl, JANA_POSIX_MQD_BASE, msg, 8U, 3U) == -JANA_EAGAIN);
 
     ASSERT_TRUE(jana_posix_mq_receive(NULL, JANA_POSIX_MQD_BASE, rx, 16U, &rx_len, &rx_prio) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE, NULL, 16U, &rx_len, &rx_prio) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE, rx, 16U, NULL, &rx_prio) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE, rx, 16U, &rx_len, NULL) == -JANA_EINVAL);
     tbl.initialized = false;
     ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE, rx, 16U, &rx_len, &rx_prio) == -JANA_EINVAL);
     tbl.initialized = true;
@@ -1299,10 +1348,27 @@ static void test_posix_ipc(void)
     ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE, rx, 16U, &rx_len, &rx_prio) == JANA_POSIX_OK);
     ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE, rx, 16U, &rx_len, &rx_prio) == JANA_POSIX_OK);
     ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE, rx, 16U, &rx_len, &rx_prio) == -JANA_EAGAIN);
-    for (uint32_t i = 0U; i < 8U; i++) {
+
+    /* Exercise circular wrap-around (head < tail) inside jana_posix_mq_send */
+    for (uint32_t i = 0U; i < 6U; i++) {
+        msg[0] = (uint8_t)i;
         ASSERT_TRUE(jana_posix_mq_send(&tbl, JANA_POSIX_MQD_BASE + 3, msg, 4U, i) == JANA_POSIX_OK);
-        ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE + 3, rx, 16U, &rx_len, &rx_prio) == JANA_POSIX_OK);
     }
+    for (uint32_t i = 0U; i < 4U; i++) {
+        ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE + 3, rx, 16U, &rx_len, &rx_prio) == JANA_POSIX_OK);
+        ASSERT_TRUE((rx[0] == (uint8_t)i) && (rx_prio == i));
+    }
+    /* Now tail=4, head=6; sending 6 more wraps head through 0..3 (< tail) */
+    for (uint32_t i = 6U; i < 12U; i++) {
+        msg[0] = (uint8_t)i;
+        ASSERT_TRUE(jana_posix_mq_send(&tbl, JANA_POSIX_MQD_BASE + 3, msg, 4U, i) == JANA_POSIX_OK);
+    }
+    ASSERT_TRUE(jana_posix_mq_send(&tbl, JANA_POSIX_MQD_BASE + 3, msg, 4U, 99U) == -JANA_EAGAIN);
+    for (uint32_t i = 4U; i < 12U; i++) {
+        ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE + 3, rx, 16U, &rx_len, &rx_prio) == JANA_POSIX_OK);
+        ASSERT_TRUE((rx[0] == (uint8_t)i) && (rx_prio == i));
+    }
+    msg[0] = 1U;
     {
         static uint8_t big_rx[512];
         ASSERT_TRUE(jana_posix_mq_send(&tbl, JANA_POSIX_MQD_BASE + 3, msg, 4U, 7U) == JANA_POSIX_OK);
@@ -1315,6 +1381,36 @@ static void test_posix_ipc(void)
     tbl.mq_slots[3].slots[tbl.mq[3].tail].len = 99U;
     ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE + 3, rx, 16U, &rx_len, &rx_prio) == -JANA_EINVAL);
     tbl.mq_slots[3].slots[tbl.mq[3].tail].len = 4U;
+
+    /* Corrupted MQ descriptor invariants */
+    tbl.mq[0].head = JANA_POSIX_MQ_SLOTS;
+    ASSERT_TRUE(jana_posix_mq_close(&tbl, JANA_POSIX_MQD_BASE) == -JANA_EINVAL);
+    tbl.mq[0].head = 0U;
+    tbl.mq[0].tail = JANA_POSIX_MQ_SLOTS;
+    ASSERT_TRUE(jana_posix_mq_close(&tbl, JANA_POSIX_MQD_BASE) == -JANA_EINVAL);
+    tbl.mq[0].tail = 0U;
+    tbl.mq[0].maxmsg = 0U;
+    ASSERT_TRUE(jana_posix_mq_close(&tbl, JANA_POSIX_MQD_BASE) == -JANA_EINVAL);
+    tbl.mq[0].maxmsg = JANA_POSIX_MQ_MAXMSG + 1U;
+    ASSERT_TRUE(jana_posix_mq_close(&tbl, JANA_POSIX_MQD_BASE) == -JANA_EINVAL);
+    tbl.mq[0].maxmsg = 2U;
+    tbl.mq[0].msgsize = 0U;
+    ASSERT_TRUE(jana_posix_mq_close(&tbl, JANA_POSIX_MQD_BASE) == -JANA_EINVAL);
+    tbl.mq[0].msgsize = JANA_POSIX_MQ_MSGSIZE + 1U;
+    ASSERT_TRUE(jana_posix_mq_close(&tbl, JANA_POSIX_MQD_BASE) == -JANA_EINVAL);
+    tbl.mq[0].msgsize = 8U;
+    tbl.mq[0].name_len = 0U;
+    ASSERT_TRUE(jana_posix_mq_close(&tbl, JANA_POSIX_MQD_BASE) == -JANA_EINVAL);
+    tbl.mq[0].name_len = JANA_POSIX_IPC_NAME_MAX;
+    ASSERT_TRUE(jana_posix_mq_close(&tbl, JANA_POSIX_MQD_BASE) == -JANA_EINVAL);
+    tbl.mq[0].name_len = 3U;
+
+    /* Open == false while in_use == true (artificial corrupted close/send/recv) */
+    tbl.mq[0].open = false;
+    ASSERT_TRUE(jana_posix_mq_send(&tbl, JANA_POSIX_MQD_BASE, msg, 8U, 1U) == -JANA_EBADF);
+    ASSERT_TRUE(jana_posix_mq_receive(&tbl, JANA_POSIX_MQD_BASE, rx, 16U, &rx_len, &rx_prio) == -JANA_EBADF);
+    ASSERT_TRUE(jana_posix_mq_close(&tbl, JANA_POSIX_MQD_BASE) == -JANA_EBADF);
+    tbl.mq[0].open = true;
 
     ASSERT_TRUE(jana_posix_mq_close(NULL, JANA_POSIX_MQD_BASE) == -JANA_EINVAL);
     tbl.initialized = false;
@@ -1670,22 +1766,31 @@ static void test_health_monitor(void)
     ASSERT_TRUE(jana_hm_hb_tick(&hb, &hm, 2U, 4ULL, &hb_state) == JANA_OK && hb_state == JANA_HB_LOST);
     ASSERT_TRUE(hb.lost_events == UINT32_MAX);
 
-    hb.degraded_events = UINT32_MAX;
+    hb.degraded_events = 0U;
     ASSERT_TRUE(jana_hm_hb_tick(&hb, &hm, 2U, 5ULL, &hb_state) == JANA_OK && hb_state == JANA_HB_LOST);
     ASSERT_TRUE(jana_hm_hb_tick(&hb, &hm, 2U, 6ULL, &hb_state) == JANA_OK && hb_state == JANA_HB_SAFE_DEGRADED);
-    ASSERT_TRUE(hb.degraded_events == UINT32_MAX);
+    ASSERT_TRUE(hb.degraded_events == 1U);
     ASSERT_TRUE(jana_hm_hb_tick(&hb, &hm, 2U, 7ULL, &hb_state) == JANA_OK && hb_state == JANA_HB_SAFE_DEGRADED);
     ASSERT_TRUE(jana_hm_hb_feed(&hb, 4ULL) == JANA_OK && hb.state == JANA_HB_SAFE_DEGRADED);
+
+    /* Now test degraded_events saturation at UINT32_MAX */
+    ASSERT_TRUE(jana_hm_hb_init(&hb, 1U, 1U) == JANA_OK);
+    hb.degraded_events = UINT32_MAX;
+    ASSERT_TRUE(jana_hm_hb_tick(&hb, &hm, 2U, 8ULL, &hb_state) == JANA_OK && hb_state == JANA_HB_LOST);
+    ASSERT_TRUE(jana_hm_hb_tick(&hb, &hm, 2U, 9ULL, &hb_state) == JANA_OK && hb_state == JANA_HB_SAFE_DEGRADED);
+    ASSERT_TRUE(hb.degraded_events == UINT32_MAX);
 
     /* Corrupted hb state */
     hb.state = JANA_HB_MAX_STATES;
     ASSERT_TRUE(jana_hm_hb_feed(&hb, 5ULL) == JANA_ERR_NOT_INITIALIZED);
 
-    /* SAFE_MODE policy isolates partition and blocks recovery */
+    /* SAFE_MODE policy isolates partition and blocks recovery (even on non-isolated partitions) */
     ASSERT_TRUE(jana_hm_init(&hm, &cfg) == JANA_OK);
+    ASSERT_TRUE(jana_hm_report_fault(&hm, 0U, JANA_HM_FAULT_UD, 0x400ULL, 0ULL, 69ULL, &action) == JANA_OK);
     ASSERT_TRUE(jana_hm_report_fault(&hm, 2U, JANA_HM_FAULT_DF, 0x500ULL, 0ULL, 70ULL, &action) == JANA_OK);
     ASSERT_TRUE((action == JANA_HM_ACT_SAFE_MODE) && (hm.parts[2].state == JANA_HM_STATE_ISOLATED) && hm.safe_mode);
     ASSERT_TRUE(jana_hm_recover_partition(&hm, 2U) == JANA_ERR_DENIED);
+    ASSERT_TRUE(jana_hm_recover_partition(&hm, 0U) == JANA_ERR_DENIED);
 }
 
 static jana_pwr_config_t make_valid_pwr_cfg(void)
@@ -1802,6 +1907,908 @@ static void test_power_mgr(void)
     ASSERT_TRUE(jana_pwr_select_cstate(&pwr, 0U, 1000ULL, &cstate) == JANA_ERR_NOT_INITIALIZED);
 }
 
+static jana_eth_vtd_config_t make_valid_eth_cfg(void)
+{
+    jana_eth_vtd_config_t cfg = {
+        .bar0_mmio_phys = 0xFEBC0000ULL,
+        .bar0_mmio_size = 0x00010000ULL,
+        .dma_region_base = 0x10000000ULL,
+        .dma_region_size = 0x00040000ULL,
+        .qbv_cycle_ns = 1000000ULL,
+        .qbv_gate_open_ns = 100000ULL,
+        .qbv_gate_close_ns = 600000ULL,
+        .partition_id = 1U,
+        .partition_ring = JANA_RING3_USER,
+        .iommu_domain_id = 10U,
+        .pci_bdf = 0x0200U,
+        .vendor_id = 0x8086U,
+        .device_id = 0x15F2U,
+        .msix_enabled = true,
+        .tsn_ptp_enabled = true
+    };
+    return cfg;
+}
+
+static void test_ring3_eth(void)
+{
+    static jana_eth_vtd_config_t cfg;
+    static jana_eth_state_t eth;
+    jana_eth_payload_t pl = { .words = { 10ULL, 20ULL, 30ULL, 40ULL } };
+    jana_eth_payload_t rx_pl = { 0 };
+    jana_eth_desc_t desc = { 0 };
+    uint32_t i = 0U;
+
+    cfg = make_valid_eth_cfg();
+    ASSERT_TRUE(jana_eth_validate_config(NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_init(NULL, &cfg) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_init(&eth, NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_set_linux_status(NULL, false) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_tx_enqueue(NULL, 100000ULL, 0ULL, 64U, 1U, &pl) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 100000ULL, 0ULL, 64U, 1U, NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_tx_complete(NULL, &desc) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_tx_complete(&eth, NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_rx_push(NULL, 100000ULL, 0ULL, 64U, 1U, &pl) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_rx_push(&eth, 100000ULL, 0ULL, 64U, 1U, NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_rx_poll(NULL, &desc, &rx_pl) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_rx_poll(&eth, NULL, &rx_pl) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_eth_rx_poll(&eth, &desc, NULL) == JANA_ERR_NULL_PTR);
+
+    ASSERT_TRUE(jana_eth_set_linux_status(&eth, false) == JANA_ERR_NOT_INITIALIZED);
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 100000ULL, 0ULL, 64U, 1U, &pl) == JANA_ERR_NOT_INITIALIZED);
+    ASSERT_TRUE(jana_eth_tx_complete(&eth, &desc) == JANA_ERR_NOT_INITIALIZED);
+    ASSERT_TRUE(jana_eth_rx_push(&eth, 100000ULL, 0ULL, 64U, 1U, &pl) == JANA_ERR_NOT_INITIALIZED);
+    ASSERT_TRUE(jana_eth_rx_poll(&eth, &desc, &rx_pl) == JANA_ERR_NOT_INITIALIZED);
+
+    /* Config validation branches */
+    cfg.partition_id = JANA_MAX_PARTITIONS;
+    ASSERT_TRUE(jana_eth_init(&eth, &cfg) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(eth.initialized == false);
+    cfg = make_valid_eth_cfg();
+    cfg.partition_ring = JANA_RING0_KERNEL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.iommu_domain_id = 0U;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.iommu_domain_id = JANA_ETH_MAX_IOMMU_DOM + 1U;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.pci_bdf = 0U;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.vendor_id = 0U;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.vendor_id = JANA_ETH_PCI_BAD_ID;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.device_id = 0U;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.device_id = JANA_ETH_PCI_BAD_ID;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.msix_enabled = false;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.bar0_mmio_phys = 0ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.bar0_mmio_phys = JANA_ETH_MAX_PHYS;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.bar0_mmio_phys = 0xFEBC0001ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.bar0_mmio_size = 1024ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.bar0_mmio_size = JANA_ETH_MAX_BAR0_SIZE + 4096ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.dma_region_base = 0ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.dma_region_base = JANA_ETH_MAX_PHYS;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.dma_region_base = 0x10000001ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.dma_region_size = 4096ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.dma_region_size = JANA_ETH_MAX_DMA_SIZE + 4096ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.bar0_mmio_phys = cfg.dma_region_base;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.bar0_mmio_phys = 0x10000000ULL;
+    cfg.dma_region_base = 0x20000000ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_OK);
+    cfg = make_valid_eth_cfg();
+    cfg.qbv_cycle_ns = 0ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.qbv_cycle_ns = JANA_ETH_MAX_QBV_NS + 1ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.qbv_gate_open_ns = cfg.qbv_gate_close_ns;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_eth_cfg();
+    cfg.qbv_gate_close_ns = cfg.qbv_cycle_ns + 1ULL;
+    ASSERT_TRUE(jana_eth_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+
+    cfg = make_valid_eth_cfg();
+    ASSERT_TRUE(jana_eth_init(&eth, &cfg) == JANA_OK);
+    ASSERT_TRUE(jana_eth_tx_complete(&eth, &desc) == JANA_ERR_EMPTY);
+    ASSERT_TRUE(jana_eth_rx_poll(&eth, &desc, &rx_pl) == JANA_ERR_EMPTY);
+
+    /* TX argument and Qbv gate checks */
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 200000ULL, 0ULL, 32U, 1U, &pl) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 200000ULL, 0ULL, 2000U, 1U, &pl) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 200000ULL, 0ULL, 64U, 8U, &pl) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 200000ULL, 8ULL, 64U, 1U, &pl) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 200000ULL, cfg.dma_region_size, 64U, 1U, &pl) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 50000ULL, 0ULL, 64U, 1U, &pl) == JANA_ERR_DENIED);
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 700000ULL, 0ULL, 64U, 1U, &pl) == JANA_ERR_DENIED);
+
+    /* Fail-operational when Linux Service VM is down */
+    ASSERT_TRUE(jana_eth_set_linux_status(&eth, false) == JANA_OK);
+    for (i = 0U; i < JANA_ETH_RING_SLOTS; i++) {
+        ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 200000ULL + ((uint64_t)i * 1000ULL),
+                                        (uint64_t)i * 64ULL, 128U, 5U, &pl) == JANA_OK);
+    }
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 300000ULL, 0ULL, 128U, 5U, &pl) == JANA_ERR_OVERFLOW);
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 100000ULL, 0ULL, 128U, 5U, &pl) == JANA_ERR_INVALID_ARG);
+    for (i = 0U; i < 4U; i++) {
+        ASSERT_TRUE(jana_eth_tx_complete(&eth, &desc) == JANA_OK);
+    }
+    eth.tx_seq_next = UINT32_MAX;
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 350000ULL, 0ULL, 128U, 5U, &pl) == JANA_OK);
+    ASSERT_TRUE(eth.tx_seq_next == UINT32_MAX);
+
+    /* RX push & poll + saturation */
+    ASSERT_TRUE(jana_eth_rx_push(&eth, 100000ULL, 0ULL, 32U, 1U, &pl) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_eth_rx_push(&eth, 100000ULL, 0ULL, 2000U, 1U, &pl) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_eth_rx_push(&eth, 100000ULL, 0ULL, 64U, 8U, &pl) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_eth_rx_push(&eth, 100000ULL, 8ULL, 64U, 1U, &pl) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_eth_rx_push(&eth, 100000ULL, cfg.dma_region_size, 64U, 1U, &pl) == JANA_ERR_INVALID_ARG);
+    for (i = 0U; i < JANA_ETH_RING_SLOTS; i++) {
+        ASSERT_TRUE(jana_eth_rx_push(&eth, 200000ULL + ((uint64_t)i * 1000ULL),
+                                     4096ULL, 128U, 5U, &pl) == JANA_OK);
+    }
+    ASSERT_TRUE(jana_eth_rx_push(&eth, 300000ULL, 4096ULL, 128U, 5U, &pl) == JANA_ERR_OVERFLOW);
+    ASSERT_TRUE(jana_eth_rx_push(&eth, 100000ULL, 4096ULL, 128U, 5U, &pl) == JANA_ERR_INVALID_ARG);
+    for (i = 0U; i < 4U; i++) {
+        ASSERT_TRUE(jana_eth_rx_poll(&eth, &desc, &rx_pl) == JANA_OK);
+    }
+    eth.rx_seq_next = UINT32_MAX;
+    ASSERT_TRUE(jana_eth_rx_push(&eth, 350000ULL, 4096ULL, 128U, 5U, &pl) == JANA_OK);
+
+    /* TSN/PTP disabled bypasses Qbv gate + exact DMA upper bound & UINT64_MAX PTP edge */
+    cfg.tsn_ptp_enabled = false;
+    ASSERT_TRUE(jana_eth_init(&eth, &cfg) == JANA_OK);
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, 50000ULL, cfg.dma_region_size - 64ULL, 64U, 1U, &pl) == JANA_OK);
+    cfg.tsn_ptp_enabled = true;
+    ASSERT_TRUE(jana_eth_init(&eth, &cfg) == JANA_OK);
+    ASSERT_TRUE(jana_eth_tx_enqueue(&eth, UINT64_MAX, cfg.dma_region_size - 64ULL, 64U, 7U, &pl) == JANA_OK);
+    eth.config.partition_id = JANA_MAX_PARTITIONS;
+    ASSERT_TRUE(jana_eth_set_linux_status(&eth, true) == JANA_ERR_NOT_INITIALIZED);
+    eth.config.partition_id = cfg.partition_id;
+
+    /* Corrupted state detection */
+    eth.fail_operational = false;
+    ASSERT_TRUE(jana_eth_set_linux_status(&eth, true) == JANA_ERR_NOT_INITIALIZED);
+    eth.fail_operational = true;
+    eth.tx_head = JANA_ETH_RING_SLOTS;
+    ASSERT_TRUE(jana_eth_set_linux_status(&eth, true) == JANA_ERR_NOT_INITIALIZED);
+    eth.tx_head = 0U;
+    eth.tx_tail = JANA_ETH_RING_SLOTS;
+    ASSERT_TRUE(jana_eth_set_linux_status(&eth, true) == JANA_ERR_NOT_INITIALIZED);
+    eth.tx_tail = 0U;
+    eth.tx_count = JANA_ETH_RING_SLOTS + 1U;
+    ASSERT_TRUE(jana_eth_set_linux_status(&eth, true) == JANA_ERR_NOT_INITIALIZED);
+    eth.tx_count = 0U;
+    eth.rx_head = JANA_ETH_RING_SLOTS;
+    ASSERT_TRUE(jana_eth_set_linux_status(&eth, true) == JANA_ERR_NOT_INITIALIZED);
+    eth.rx_head = 0U;
+    eth.rx_tail = JANA_ETH_RING_SLOTS;
+    ASSERT_TRUE(jana_eth_set_linux_status(&eth, true) == JANA_ERR_NOT_INITIALIZED);
+    eth.rx_tail = 0U;
+    eth.rx_count = JANA_ETH_RING_SLOTS + 1U;
+    ASSERT_TRUE(jana_eth_set_linux_status(&eth, true) == JANA_ERR_NOT_INITIALIZED);
+}
+
+static jana_vtd_io_config_t make_valid_vtd_cfg(void)
+{
+    jana_vtd_io_config_t cfg = {
+        .allowlist = {
+            { .endpoint_mask = 0x0FU, .vendor_id = 0x1234U, .product_id = 0x5678U },
+            { .endpoint_mask = 0x03U, .vendor_id = 0x1234U, .product_id = 0x9ABCU }
+        },
+        .mmio_base_phys = 0xFEBD0000ULL,
+        .mmio_size = 0x00010000ULL,
+        .dma_base_phys = 0x11000000ULL,
+        .dma_size = 0x00020000ULL,
+        .partition_id = 2U,
+        .partition_ring = JANA_RING3_USER,
+        .iommu_domain_id = 11U,
+        .num_allowed = 2U,
+        .dynamic_hotplug_disabled = true
+    };
+    return cfg;
+}
+
+static void test_ring3_vtd_io(void)
+{
+    static jana_vtd_io_config_t cfg;
+    static jana_vtd_io_state_t st;
+    jana_vtd_xfer_req_t req = {
+        .dma_offset = 0ULL,
+        .length_bytes = 64U,
+        .endpoint_mask = 0x03U,
+        .vendor_id = 0x1234U,
+        .product_id = 0x5678U,
+        .direction = JANA_VTD_DIR_IN
+    };
+    jana_vtd_xfer_req_t out_req = { 0 };
+    uint32_t slot_idx = 0U;
+    uint32_t i = 0U;
+
+    cfg = make_valid_vtd_cfg();
+    ASSERT_TRUE(jana_vtd_io_validate_config(NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_vtd_io_init(NULL, &cfg) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_vtd_io_init(&st, NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_vtd_io_authorize_device(NULL, 0x1234U, 0x5678U, 1U, &slot_idx) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_vtd_io_authorize_device(&st, 0x1234U, 0x5678U, 1U, NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(NULL, &req) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_vtd_io_complete_xfer(NULL, &out_req) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_vtd_io_complete_xfer(&st, NULL) == JANA_ERR_NULL_PTR);
+
+    ASSERT_TRUE(jana_vtd_io_authorize_device(&st, 0x1234U, 0x5678U, 1U, &slot_idx) == JANA_ERR_NOT_INITIALIZED);
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, &req) == JANA_ERR_NOT_INITIALIZED);
+    ASSERT_TRUE(jana_vtd_io_complete_xfer(&st, &out_req) == JANA_ERR_NOT_INITIALIZED);
+
+    /* Config validation branches */
+    cfg.partition_id = JANA_MAX_PARTITIONS;
+    ASSERT_TRUE(jana_vtd_io_init(&st, &cfg) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(st.initialized == false);
+    cfg = make_valid_vtd_cfg();
+    cfg.partition_ring = JANA_RING0_KERNEL;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_vtd_cfg();
+    cfg.iommu_domain_id = 0U;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.iommu_domain_id = JANA_VTD_MAX_IOMMU_DOM + 1U;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_vtd_cfg();
+    cfg.num_allowed = 0U;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.num_allowed = JANA_XHCI_MAX_ALLOWED + 1U;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_vtd_cfg();
+    cfg.dynamic_hotplug_disabled = false;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_vtd_cfg();
+    cfg.mmio_base_phys = 0ULL;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.mmio_base_phys = JANA_VTD_MAX_PHYS;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.mmio_base_phys = 0xFEBD0001ULL;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_vtd_cfg();
+    cfg.mmio_size = 1024ULL;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.mmio_size = JANA_VTD_MAX_MMIO_SIZE + 4096ULL;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_vtd_cfg();
+    cfg.dma_base_phys = 0ULL;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.dma_base_phys = JANA_VTD_MAX_PHYS;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.dma_base_phys = 0x11000001ULL;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_vtd_cfg();
+    cfg.dma_size = 1024ULL;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.dma_size = JANA_VTD_MAX_DMA_SIZE + 4096ULL;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_vtd_cfg();
+    cfg.mmio_base_phys = cfg.dma_base_phys;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_vtd_cfg();
+    cfg.mmio_base_phys = 0x11000000ULL;
+    cfg.dma_base_phys = 0x20000000ULL;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_OK);
+
+    cfg = make_valid_vtd_cfg();
+    cfg.allowlist[0].vendor_id = 0U;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.allowlist[0].vendor_id = JANA_VTD_PCI_BAD_ID;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.allowlist[0].vendor_id = 0x1234U;
+    cfg.allowlist[0].product_id = 0U;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.allowlist[0].product_id = JANA_VTD_PCI_BAD_ID;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.allowlist[0].product_id = 0x5678U;
+    cfg.allowlist[0].endpoint_mask = 0U;
+    ASSERT_TRUE(jana_vtd_io_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+
+    cfg = make_valid_vtd_cfg();
+    ASSERT_TRUE(jana_vtd_io_init(&st, &cfg) == JANA_OK);
+    ASSERT_TRUE(jana_vtd_io_complete_xfer(&st, &out_req) == JANA_ERR_EMPTY);
+
+    /* Authorize checks */
+    ASSERT_TRUE(jana_vtd_io_authorize_device(&st, 0U, 0x5678U, 1U, &slot_idx) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_vtd_io_authorize_device(&st, JANA_VTD_PCI_BAD_ID, 0x5678U, 1U, &slot_idx) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_vtd_io_authorize_device(&st, 0x1234U, 0U, 1U, &slot_idx) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_vtd_io_authorize_device(&st, 0x1234U, JANA_VTD_PCI_BAD_ID, 1U, &slot_idx) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_vtd_io_authorize_device(&st, 0x1234U, 0x5678U, 0U, &slot_idx) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_vtd_io_authorize_device(&st, 0xDEADU, 0x5678U, 1U, &slot_idx) == JANA_ERR_DENIED);
+    ASSERT_TRUE(jana_vtd_io_authorize_device(&st, 0x1234U, 0x5678U, 0x10U, &slot_idx) == JANA_ERR_DENIED);
+    ASSERT_TRUE(jana_vtd_io_authorize_device(&st, 0x1234U, 0x9ABCU, 0x03U, &slot_idx) == JANA_OK && slot_idx == 1U);
+    st.rejected_hotplug_count = UINT32_MAX;
+    ASSERT_TRUE(jana_vtd_io_authorize_device(&st, 0xDEADU, 0xBEEFU, 1U, &slot_idx) == JANA_ERR_DENIED);
+    ASSERT_TRUE(st.rejected_hotplug_count == UINT32_MAX);
+
+    /* Xfer submit/complete + normal rejected_hotplug_count/completed_count + saturation */
+    req.length_bytes = 0U;
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, &req) == JANA_ERR_INVALID_ARG);
+    req.length_bytes = JANA_VTD_MAX_XFER_BYTES + 1U;
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, &req) == JANA_ERR_INVALID_ARG);
+    req.length_bytes = 64U;
+    req.endpoint_mask = 0U;
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, &req) == JANA_ERR_INVALID_ARG);
+    req.endpoint_mask = 0x03U;
+    req.direction = 9U;
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, &req) == JANA_ERR_INVALID_ARG);
+    req.direction = JANA_VTD_DIR_OUT;
+    req.dma_offset = 8ULL;
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, &req) == JANA_ERR_INVALID_ARG);
+    req.dma_offset = cfg.dma_size;
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, &req) == JANA_ERR_INVALID_ARG);
+    req.dma_offset = 0ULL;
+    req.vendor_id = 0x9999U;
+    st.rejected_hotplug_count = 0U;
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, &req) == JANA_ERR_DENIED);
+    ASSERT_TRUE(st.rejected_hotplug_count == 1U);
+    st.rejected_hotplug_count = UINT32_MAX;
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, &req) == JANA_ERR_DENIED);
+    ASSERT_TRUE(st.rejected_hotplug_count == UINT32_MAX);
+    req.vendor_id = 0x1234U;
+
+    for (i = 0U; i < JANA_XHCI_QUEUE_SLOTS; i++) {
+        ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, &req) == JANA_OK);
+    }
+    ASSERT_TRUE(jana_vtd_io_submit_xfer(&st, &req) == JANA_ERR_OVERFLOW);
+    ASSERT_TRUE(jana_vtd_io_complete_xfer(&st, &out_req) == JANA_OK);
+    ASSERT_TRUE(st.completed_count == 1U);
+    st.completed_count = UINT32_MAX;
+    ASSERT_TRUE(jana_vtd_io_complete_xfer(&st, &out_req) == JANA_OK);
+    ASSERT_TRUE(st.completed_count == UINT32_MAX);
+
+    /* Corrupted state detection */
+    st.config.partition_id = JANA_MAX_PARTITIONS;
+    ASSERT_TRUE(jana_vtd_io_complete_xfer(&st, &out_req) == JANA_ERR_NOT_INITIALIZED);
+    st.config.partition_id = cfg.partition_id;
+    st.q_head = JANA_XHCI_QUEUE_SLOTS;
+    ASSERT_TRUE(jana_vtd_io_complete_xfer(&st, &out_req) == JANA_ERR_NOT_INITIALIZED);
+    st.q_head = 0U;
+    st.q_tail = JANA_XHCI_QUEUE_SLOTS;
+    ASSERT_TRUE(jana_vtd_io_complete_xfer(&st, &out_req) == JANA_ERR_NOT_INITIALIZED);
+    st.q_tail = 0U;
+    st.q_count = JANA_XHCI_QUEUE_SLOTS + 1U;
+    ASSERT_TRUE(jana_vtd_io_complete_xfer(&st, &out_req) == JANA_ERR_NOT_INITIALIZED);
+}
+
+static jana_nvme_vtd_config_t make_valid_nvme_cfg(void)
+{
+    jana_nvme_vtd_config_t cfg = {
+        .bar0_mmio_phys = 0xFEBE0000ULL,
+        .bar0_mmio_size = 0x00010000ULL,
+        .dma_base_phys = 0x12000000ULL,
+        .dma_size = 0x00020000ULL,
+        .lba_window_start = 1024ULL,
+        .lba_window_count = 4ULL,
+        .partition_id = 2U,
+        .partition_ring = JANA_RING3_USER,
+        .iommu_domain_id = 12U,
+        .pci_bdf = 0x0400U,
+        .is_secondary_controller = true,
+        .dynamic_fs_disabled = true
+    };
+    return cfg;
+}
+
+static void test_ring3_nvme(void)
+{
+    static jana_nvme_vtd_config_t cfg;
+    static jana_nvme_state_t nvme;
+    uint64_t lba = 0ULL;
+    uint64_t seq = 0ULL;
+    jana_nvme_cqe_t cqe = { 0 };
+    jana_nvme_log_record_t rec = { 0 };
+    uint32_t i = 0U;
+
+    cfg = make_valid_nvme_cfg();
+    ASSERT_TRUE(jana_nvme_validate_config(NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_nvme_init(NULL, &cfg) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_nvme_init(&nvme, NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_nvme_append_log(NULL, 1ULL, 2ULL, 0ULL, &lba, &seq) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_nvme_append_log(&nvme, 1ULL, 2ULL, 0ULL, NULL, &seq) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_nvme_append_log(&nvme, 1ULL, 2ULL, 0ULL, &lba, NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_nvme_complete_io(NULL, &cqe) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_nvme_read_log_by_lba(NULL, 1024ULL, 0ULL, &rec) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_nvme_read_log_by_lba(&nvme, 1024ULL, 0ULL, NULL) == JANA_ERR_NULL_PTR);
+
+    ASSERT_TRUE(jana_nvme_append_log(&nvme, 1ULL, 2ULL, 0ULL, &lba, &seq) == JANA_ERR_NOT_INITIALIZED);
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+    ASSERT_TRUE(jana_nvme_read_log_by_lba(&nvme, 1024ULL, 0ULL, &rec) == JANA_ERR_NOT_INITIALIZED);
+
+    /* Config validation branches */
+    cfg.partition_id = JANA_MAX_PARTITIONS;
+    ASSERT_TRUE(jana_nvme_init(&nvme, &cfg) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(nvme.initialized == false);
+    cfg = make_valid_nvme_cfg();
+    cfg.partition_ring = JANA_RING0_KERNEL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_nvme_cfg();
+    cfg.iommu_domain_id = 0U;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.iommu_domain_id = JANA_NVME_MAX_IOMMU_DOM + 1U;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_nvme_cfg();
+    cfg.pci_bdf = 0U;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_nvme_cfg();
+    cfg.is_secondary_controller = false;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_nvme_cfg();
+    cfg.dynamic_fs_disabled = false;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_nvme_cfg();
+    cfg.bar0_mmio_phys = 0ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.bar0_mmio_phys = JANA_NVME_MAX_PHYS;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.bar0_mmio_phys = 0xFEBE0001ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_nvme_cfg();
+    cfg.bar0_mmio_size = 1024ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.bar0_mmio_size = JANA_NVME_MAX_BAR0_SIZE + 4096ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_nvme_cfg();
+    cfg.dma_base_phys = 0ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.dma_base_phys = JANA_NVME_MAX_PHYS;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.dma_base_phys = 0x12000001ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_nvme_cfg();
+    cfg.dma_size = 4096ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.dma_size = JANA_NVME_MAX_DMA_SIZE + 4096ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_nvme_cfg();
+    cfg.bar0_mmio_phys = cfg.dma_base_phys;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_nvme_cfg();
+    cfg.bar0_mmio_phys = 0x12000000ULL;
+    cfg.dma_base_phys = 0x20000000ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_OK);
+    cfg = make_valid_nvme_cfg();
+    cfg.lba_window_count = 0ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.lba_window_count = JANA_NVME_MAX_WINDOW_LBAS + 1ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_nvme_cfg();
+    cfg.lba_window_start = UINT64_MAX - 1ULL;
+    ASSERT_TRUE(jana_nvme_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+
+    cfg = make_valid_nvme_cfg();
+    ASSERT_TRUE(jana_nvme_init(&nvme, &cfg) == JANA_OK);
+    ASSERT_TRUE(jana_nvme_compute_tag(1024ULL, 1ULL, 10ULL, 20ULL) != 0U);
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_EMPTY);
+    ASSERT_TRUE(jana_nvme_append_log(&nvme, 1ULL, 2ULL, 8ULL, &lba, &seq) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_nvme_append_log(&nvme, 1ULL, 2ULL, cfg.dma_size, &lba, &seq) == JANA_ERR_INVALID_ARG);
+
+    /* Append 6 entries across 4-LBA window (wraps LBA and keeps newest seq_tag), drain SQ */
+    for (i = 0U; i < 6U; i++) {
+        ASSERT_TRUE(jana_nvme_append_log(&nvme, 100ULL + (uint64_t)i, 200ULL + (uint64_t)i,
+                                         0ULL, &lba, &seq) == JANA_OK);
+        ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_OK);
+    }
+    ASSERT_TRUE(jana_nvme_read_log_by_lba(&nvme, 1024ULL, 0ULL, &rec) == JANA_OK);
+    ASSERT_TRUE(rec.seq_tag == 5ULL);
+    ASSERT_TRUE(jana_nvme_read_log_by_lba(&nvme, 1023ULL, 0ULL, &rec) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_nvme_read_log_by_lba(&nvme, 1028ULL, 0ULL, &rec) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_nvme_read_log_by_lba(&nvme, 1024ULL, 8ULL, &rec) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_nvme_read_log_by_lba(&nvme, 1024ULL, cfg.dma_size, &rec) == JANA_ERR_INVALID_ARG);
+
+    /* Tamper crc_tag on newest log entry (index 4, seq 5) to test integrity failure */
+    nvme.log_ring[4].crc_tag ^= 1U;
+    ASSERT_TRUE(jana_nvme_read_log_by_lba(&nvme, 1024ULL, 0ULL, &rec) == JANA_ERR_INVALID_ARG);
+
+    /* Fill SQ up to 16 -> overflow, plus next_seq_tag saturation and cq overflow check */
+    ASSERT_TRUE(jana_nvme_init(&nvme, &cfg) == JANA_OK);
+    ASSERT_TRUE(jana_nvme_read_log_by_lba(&nvme, 1024ULL, 0ULL, &rec) == JANA_ERR_EMPTY);
+    for (i = 0U; i < JANA_NVME_QUEUE_SLOTS; i++) {
+        ASSERT_TRUE(jana_nvme_append_log(&nvme, 1ULL, 2ULL, 0ULL, &lba, &seq) == JANA_OK);
+    }
+    ASSERT_TRUE(jana_nvme_append_log(&nvme, 1ULL, 2ULL, 0ULL, &lba, &seq) == JANA_ERR_OVERFLOW);
+    nvme.cq_count = JANA_NVME_QUEUE_SLOTS;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_OVERFLOW);
+    nvme.cq_count = 0U;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_OK);
+    nvme.next_seq_tag = UINT64_MAX;
+    ASSERT_TRUE(jana_nvme_append_log(&nvme, 1ULL, 2ULL, 0ULL, &lba, &seq) == JANA_OK);
+    ASSERT_TRUE(nvme.next_seq_tag == UINT64_MAX);
+
+    /* Corrupted state checks */
+    nvme.linux_main_ssd_default = false;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+    nvme.linux_main_ssd_default = true;
+    nvme.next_seq_tag = 0ULL;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+    nvme.next_seq_tag = 1ULL;
+    nvme.log_write_offset = cfg.lba_window_count;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+    nvme.log_write_offset = 0ULL;
+    nvme.sq_head = JANA_NVME_QUEUE_SLOTS;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+    nvme.sq_head = 0U;
+    nvme.sq_tail = JANA_NVME_QUEUE_SLOTS;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+    nvme.sq_tail = 0U;
+    nvme.sq_count = JANA_NVME_QUEUE_SLOTS + 1U;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+    nvme.sq_count = 0U;
+    nvme.cq_head = JANA_NVME_QUEUE_SLOTS;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+    nvme.cq_head = 0U;
+    nvme.cq_tail = JANA_NVME_QUEUE_SLOTS;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+    nvme.cq_tail = 0U;
+    nvme.cq_count = JANA_NVME_QUEUE_SLOTS + 1U;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+    nvme.cq_count = 0U;
+    nvme.log_write_idx = JANA_NVME_LOG_SLOTS;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+    nvme.log_write_idx = 0U;
+    nvme.log_count = JANA_NVME_LOG_SLOTS + 1U;
+    ASSERT_TRUE(jana_nvme_complete_io(&nvme, &cqe) == JANA_ERR_NOT_INITIALIZED);
+}
+
+static void test_mcdc_space(void)
+{
+    /* Extra MC/DC condition coverage for space_part.c */
+    static jana_space_config_t cfg;
+    static jana_space_state_t st;
+    uint64_t next_cr3 = 0ULL;
+    bool scrub = false;
+    bool allowed = false;
+
+    ASSERT_TRUE(!jana_space_regions_disjoint(0x01000000ULL, 4096ULL, 0x02000000ULL, 0ULL));
+    ASSERT_TRUE(!jana_space_regions_disjoint(0x01000000ULL, 4096ULL, UINT64_MAX - 10ULL, 20ULL));
+    ASSERT_TRUE(!jana_space_regions_disjoint(0x02000000ULL, 4096ULL, 0x01000000ULL, 0x02000000ULL));
+
+    cfg = make_valid_space_cfg();
+    cfg.num_partitions = 8U;
+    for (uint32_t p = 0U; p < 8U; p++) {
+        uint64_t base = 0x01000000ULL * (uint64_t)(p + 1U);
+        cfg.partitions[p].code_region.base_addr = base;
+        cfg.partitions[p].code_region.size_bytes = 0x10000ULL;
+        cfg.partitions[p].data_region.base_addr = base + 0x10000ULL;
+        cfg.partitions[p].data_region.size_bytes = 0x10000ULL;
+        cfg.partitions[p].stack_region.base_addr = base + 0x20000ULL;
+        cfg.partitions[p].stack_region.size_bytes = 0x10000ULL;
+        cfg.partitions[p].pml4_phys_addr = base + 0x30000ULL;
+        cfg.partitions[p].partition_id = p;
+        cfg.partitions[p].ring = JANA_RING3_USER;
+    }
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_OK);
+    cfg.partitions[7].code_region = cfg.partitions[0].code_region;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.partitions[7].code_region.base_addr = 0x08000000ULL;
+    cfg.partitions[6].code_region = cfg.partitions[0].code_region;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.partitions[6].code_region.base_addr = 0x07000000ULL;
+    cfg.partitions[5].code_region = cfg.partitions[0].code_region;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.partitions[5].code_region.base_addr = 0x06000000ULL;
+    cfg.partitions[4].code_region = cfg.partitions[0].code_region;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.partitions[4].code_region.base_addr = 0x05000000ULL;
+    cfg.partitions[3].code_region = cfg.partitions[0].code_region;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg.partitions[3].code_region.base_addr = 0x04000000ULL;
+    cfg.partitions[2].code_region = cfg.partitions[0].code_region;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+
+    cfg = make_valid_space_cfg();
+    cfg.partitions[0].partition_id = 99U;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_space_cfg();
+    cfg.partitions[0].pml4_phys_addr = JANA_SPACE_MAX_PHYS_ADDR;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_space_cfg();
+    cfg.partitions[0].pml4_phys_addr = 0x01030001ULL;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_space_cfg();
+    cfg.partitions[0].code_region.size_bytes = 512ULL;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_space_cfg();
+    cfg.partitions[0].code_region.size_bytes = 0x1001ULL;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_space_cfg();
+    cfg.partitions[0].data_region.size_bytes = 512ULL;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_space_cfg();
+    cfg.partitions[0].stack_region.size_bytes = 512ULL;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_space_cfg();
+    cfg.partitions[0].stack_region = cfg.partitions[0].data_region;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_space_cfg();
+    cfg.caps[0].receiver_partition_id = 99U;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+    cfg = make_valid_space_cfg();
+    cfg.num_partitions = JANA_MAX_PARTITIONS + 1U;
+    ASSERT_TRUE(jana_space_validate_config(&cfg) == JANA_ERR_INVALID_ARG);
+
+    cfg = make_valid_space_cfg();
+    ASSERT_TRUE(jana_space_init(&st, &cfg) == JANA_OK);
+    ASSERT_TRUE(jana_space_check_ipc_cap(&st, 0U, 99U, JANA_CAP_READ, &allowed) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_space_check_ipc_cap(&st, 0U, 2U, JANA_CAP_READ, &allowed) == JANA_OK && !allowed);
+    ASSERT_TRUE(jana_space_check_ipc_cap(&st, 0U, 1U, JANA_CAP_TELEMETRY_RO, &allowed) == JANA_OK && !allowed);
+
+    st.context_switch_count = UINT32_MAX;
+    st.tlb_flush_count = UINT32_MAX;
+    st.reg_scrub_count = UINT32_MAX;
+    ASSERT_TRUE(jana_space_switch_partition(&st, 1U, &next_cr3, &scrub) == JANA_OK);
+    st.active_partition_id = 99U;
+    ASSERT_TRUE(jana_space_switch_partition(&st, 0U, &next_cr3, &scrub) == JANA_ERR_NOT_INITIALIZED);
+    ASSERT_TRUE(jana_space_check_ipc_cap(&st, 0U, 1U, JANA_CAP_READ, &allowed) == JANA_ERR_NOT_INITIALIZED);
+}
+
+static void test_mcdc_pthread(void)
+{
+    /* Extra MC/DC condition coverage for posix_pthread.c */
+    static jana_pthread_table_t tbl;
+    uint32_t tid0 = 0U;
+    uint32_t tid1 = 0U;
+    uint32_t best = 0U;
+    uint32_t mid = 0U;
+    uint32_t sid = 0U;
+
+    ASSERT_TRUE(jana_pthread_table_init(&tbl, 0U) == JANA_POSIX_OK);
+    ASSERT_TRUE(jana_pthread_create(&tbl, 20U, 1U, &tid0) == JANA_POSIX_OK);
+    ASSERT_TRUE(jana_pthread_create(&tbl, 10U, 2U, &tid1) == JANA_POSIX_OK);
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == JANA_POSIX_OK && best == tid0);
+    ASSERT_TRUE(jana_pthread_create(&tbl, JANA_SCHED_PRIO_MAX + 1U, 3U, &best) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_pthread_mutex_init(&tbl, JANA_PTHREAD_PRIO_PROTECT, 0U, &mid) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_pthread_mutex_init(&tbl, JANA_PTHREAD_PRIO_PROTECT, JANA_SCHED_PRIO_MAX + 1U, &mid) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_pthread_mutex_init(&tbl, JANA_PTHREAD_PRIO_PROTECT, 24U, &mid) == JANA_POSIX_OK);
+    ASSERT_TRUE(jana_pthread_mutex_lock(&tbl, 99U, mid) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_pthread_mutex_lock(&tbl, tid0, 99U) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_pthread_mutex_unlock(&tbl, 99U, mid) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_pthread_mutex_unlock(&tbl, tid0, 99U) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_pthread_mutex_unlock(&tbl, tid0, mid) == -JANA_EPERM);
+    ASSERT_TRUE(jana_sem_init(&tbl, 1U, &sid) == JANA_POSIX_OK);
+    ASSERT_TRUE(jana_sem_trywait(&tbl, 99U) == -JANA_EINVAL);
+    ASSERT_TRUE(jana_sem_post(&tbl, 99U) == -JANA_EINVAL);
+
+    tbl.partition_id = JANA_MAX_PARTITIONS;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+    tbl.partition_id = 0U;
+    tbl.thread_count = JANA_MAX_THREADS + 1U;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+    tbl.thread_count = 2U;
+    tbl.mutex_count = JANA_MAX_MUTEXES + 1U;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+    tbl.mutex_count = 1U;
+    tbl.sem_count = JANA_MAX_SEMS + 1U;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+    tbl.sem_count = 1U;
+    tbl.threads[0].base_priority = 0U;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+    tbl.threads[0].base_priority = 20U;
+    tbl.threads[0].effective_priority = 10U;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+    tbl.threads[0].effective_priority = JANA_SCHED_PRIO_MAX + 1U;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+    tbl.threads[0].effective_priority = 20U;
+    tbl.mutexes[0].protocol = 99U;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+    tbl.mutexes[0].protocol = JANA_PTHREAD_PRIO_PROTECT;
+    tbl.mutexes[0].prioceiling = 0U;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+    tbl.mutexes[0].prioceiling = JANA_SCHED_PRIO_MAX + 1U;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+    tbl.mutexes[0].prioceiling = 24U;
+    tbl.mutexes[0].locked = true;
+    tbl.mutexes[0].owner_tid = 99U;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+    tbl.mutexes[0].locked = false;
+    tbl.sems[0].initialized = false;
+    ASSERT_TRUE(jana_pthread_select_next(&tbl, &best) == -JANA_EINVAL);
+}
+
+static void test_mcdc_shell(void)
+{
+    /* Extra MC/DC condition coverage for jana_shell.c */
+    static jana_shell_parsed_t parsed;
+    static jana_shell_telemetry_t telem = {
+        .core_major_frames = { 0ULL, 0ULL, 0ULL, 0ULL },
+        .mono_sec = 1LL,
+        .mono_nsec = 500LL,
+        .core_active_partition = { 0U, 0U, 0U, 0U },
+        .num_cores = 1U,
+        .num_partitions = 1U,
+        .major_frame_ticks = 4U,
+        .op_mode = JANA_MODE_OPERATIONAL,
+        .hm_hb_state = JANA_HB_LOST,
+        .pwr_max_cstate = JANA_PWR_C0,
+        .space_isolation_active = false,
+        .nxe_enabled = false,
+        .smep_enabled = false,
+        .smap_enabled = false,
+        .hm_safe_mode = true,
+        .ivshmem_ipc_ready = false,
+        .pwr_cat_active = false,
+        .pwr_pstate_locked = false
+    };
+    static char out[JANA_SHELL_OUT_MAX];
+    static jana_slot_table_t slots;
+    static jana_elf64_image_t img;
+    size_t out_len = 0U;
+    static const char *const extra_cmds[9] = {
+        "status", "cores", "memmap", "trace", "hm", "ipc", "power", "app start 0", "app uninstall 0"
+    };
+
+    ASSERT_TRUE(jana_shell_execute(&parsed, NULL, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, NULL, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, NULL) == JANA_ERR_NULL_PTR);
+    telem.num_cores = JANA_MAX_CORES + 1U;
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_INVALID_ARG);
+    telem.num_cores = 1U;
+    telem.num_partitions = 0U;
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_INVALID_ARG);
+    telem.num_partitions = JANA_MAX_PARTITIONS + 1U;
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_INVALID_ARG);
+    telem.num_partitions = 1U;
+    telem.mono_sec = -1LL;
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_INVALID_ARG);
+    telem.mono_sec = 1LL;
+    telem.mono_nsec = -1LL;
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_INVALID_ARG);
+    telem.mono_nsec = JANA_NSEC_PER_SEC;
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_INVALID_ARG);
+    telem.mono_nsec = 500LL;
+    telem.major_frame_ticks = 0U;
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_INVALID_ARG);
+    telem.major_frame_ticks = 4U;
+
+    {
+        static const char *const near_miss_cmds[58] = {
+            "helx", "hx", "hexx",
+            "statux", "xtatus", "sxatus",
+            "px", "xp",
+            "corex", "xores",
+            "clocx", "xlock",
+            "schex", "xched",
+            "memmax", "xemmap",
+            "tracx", "xrace",
+            "hx", "xm",
+            "ipx", "xpc",
+            "powex", "xower",
+            "modx", "xode",
+            "mode ox", "mode xp",
+            "mode operationax", "mode xperational", "mode oxerational", "mode opxrational",
+            "mode opexational", "mode operxtional", "mode operaxional", "mode operatxonal",
+            "mode operatixnal", "mode operatioxal", "mode operationxl",
+            "mode mainx", "mode xaint",
+            "mode maintenancx", "mode xaintenance", "mode mxintenance", "mode maxntenance",
+            "mode maixtenance", "mode mainxenance", "mode maintxnance", "mode mainteance",
+            "mode maintenxnce", "mode maintenaxce", "mode maintenanxe",
+            "apx", "xpp",
+            "app lisx", "app xist",
+            "help x", "status x"
+        };
+        for (uint32_t i = 0U; i < 58U; i++) {
+            ASSERT_TRUE(jana_shell_parse_line(near_miss_cmds[i], strlen(near_miss_cmds[i]), &parsed) == JANA_OK);
+            ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_OK);
+        }
+    }
+    {
+        static const char *const app_near_miss[25] = {
+            "app statux 0", "app xtatus 0",
+            "app instalx 0", "app xnstall 0", "app ixstall 0", "app inxtall 0",
+            "app insxall 0", "app instxll 0", "app instaxl 0",
+            "app starx 0", "app xtart 0",
+            "app stox 0", "app xtop 0",
+            "app uninstalx 0", "app xninstall 0", "app uxinstall 0", "app unxnstall 0",
+            "app unixstall 0", "app uninxtall 0", "app uninsxall 0", "app uninstxll 0",
+            "app uninstaxl 0",
+            "app status 9", "app status", "app x"
+        };
+        for (uint32_t i = 0U; i < 25U; i++) {
+            ASSERT_TRUE(jana_shell_parse_line(app_near_miss[i], strlen(app_near_miss[i]), &parsed) == JANA_OK);
+            ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_OK);
+        }
+    }
+    parsed.cmd_id = JANA_SHELL_CMD_APP;
+    parsed.subcmd = JANA_SHELL_SUB_APP_STATUS;
+    parsed.argc = 3U;
+    parsed.has_slot_arg = false;
+    parsed.target_slot = 0U;
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_OK);
+    ASSERT_TRUE(jana_shell_parse_line("   ", 3U, &parsed) == JANA_OK);
+    ASSERT_TRUE(jana_shell_parse_line("help", 4U, &parsed) == JANA_OK);
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_MIN_OUT_CAP, &out_len) == JANA_OK);
+
+    for (uint32_t i = 0U; i < 9U; i++) {
+        ASSERT_TRUE(jana_shell_parse_line(extra_cmds[i], strlen(extra_cmds[i]), &parsed) == JANA_OK);
+        ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_OK);
+        ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_MIN_OUT_CAP, &out_len) == JANA_OK);
+    }
+    ASSERT_TRUE(jana_shell_parse_line("app stop 0", 10U, &parsed) == JANA_OK);
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_OK);
+    ASSERT_TRUE(jana_shell_parse_line("app status 0 extra", 18U, &parsed) == JANA_OK);
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_OK);
+    ASSERT_TRUE(jana_shell_parse_line("app list extra", 14U, &parsed) == JANA_OK);
+    ASSERT_TRUE(jana_shell_execute(&parsed, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_OK);
+
+    ASSERT_TRUE(jana_slot_table_init(&slots, 4U, JANA_MODE_OPERATIONAL) == JANA_OK);
+    ASSERT_TRUE(jana_shell_dispatch(&parsed, NULL, &img, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_shell_dispatch(&parsed, &slots, &img, NULL, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_shell_dispatch(&parsed, &slots, &img, &telem, NULL, JANA_SHELL_OUT_MAX, &out_len) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_shell_dispatch(&parsed, &slots, &img, &telem, out, JANA_SHELL_OUT_MAX, NULL) == JANA_ERR_NULL_PTR);
+    ASSERT_TRUE(jana_shell_dispatch(&parsed, &slots, &img, &telem, out, JANA_SHELL_OUT_MAX + 1U, &out_len) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_shell_parse_line("mode op extra", 13U, &parsed) == JANA_OK);
+    ASSERT_TRUE(jana_shell_dispatch(&parsed, &slots, &img, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_OK);
+    ASSERT_TRUE(jana_shell_parse_line("help", 4U, &parsed) == JANA_OK);
+    ASSERT_TRUE(jana_shell_dispatch(&parsed, &slots, &img, &telem, out, JANA_SHELL_OUT_MAX, &out_len) == JANA_OK);
+}
+
+static void test_mcdc_hm_pwr(void)
+{
+    /* Extra MC/DC condition coverage for hm.c, power_mgr.c */
+    static jana_hm_config_t hcfg;
+    static jana_hm_state_t hm;
+    static jana_hm_hb_t hb;
+    static jana_pwr_config_t pcfg;
+    static jana_pwr_state_t pwr;
+    uint32_t hb_st = 0U;
+
+    hcfg = make_valid_hm_cfg();
+    ASSERT_TRUE(jana_hm_init(&hm, &hcfg) == JANA_OK);
+    ASSERT_TRUE(jana_hm_hb_init(&hb, 2U, 2U) == JANA_OK);
+    hb.grace_ticks = 0U;
+    ASSERT_TRUE(jana_hm_hb_feed(&hb, 1ULL) == JANA_ERR_NOT_INITIALIZED);
+    hb.grace_ticks = 2U;
+    hb.missed_ticks = JANA_HM_HB_MAX_TIMEOUT;
+    ASSERT_TRUE(jana_hm_hb_tick(&hb, &hm, 2U, 1ULL, &hb_st) == JANA_ERR_NOT_INITIALIZED);
+    ASSERT_TRUE(jana_hm_hb_init(&hb, 2U, JANA_HM_HB_MAX_TIMEOUT + 1U) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_hm_hb_init(&hb, 2U, 0U) == JANA_ERR_INVALID_ARG);
+    ASSERT_TRUE(jana_hm_hb_init(&hb, JANA_HM_HB_MAX_TIMEOUT + 1U, 2U) == JANA_ERR_INVALID_ARG);
+
+    pcfg = make_valid_pwr_cfg();
+    pcfg.guard_band_ns = JANA_PWR_MAX_GUARD_NS + 1ULL;
+    ASSERT_TRUE(jana_pwr_validate_config(&pcfg) == JANA_ERR_INVALID_ARG);
+    pcfg = make_valid_pwr_cfg();
+    pcfg.max_allowed_cstate = JANA_PWR_MAX_STATES;
+    ASSERT_TRUE(jana_pwr_validate_config(&pcfg) == JANA_ERR_INVALID_ARG);
+    pcfg = make_valid_pwr_cfg();
+    pcfg.fixed_pstate_ratio = 0U;
+    ASSERT_TRUE(jana_pwr_validate_config(&pcfg) == JANA_ERR_INVALID_ARG);
+    pcfg = make_valid_pwr_cfg();
+    pcfg.states[1].entry_latency_ns = JANA_PWR_MAX_LATENCY_NS + 1ULL;
+    ASSERT_TRUE(jana_pwr_validate_config(&pcfg) == JANA_ERR_INVALID_ARG);
+    pcfg = make_valid_pwr_cfg();
+    pcfg.states[1].exit_latency_ns = JANA_PWR_MAX_LATENCY_NS + 1ULL;
+    ASSERT_TRUE(jana_pwr_validate_config(&pcfg) == JANA_ERR_INVALID_ARG);
+    pcfg = make_valid_pwr_cfg();
+    ASSERT_TRUE(jana_pwr_init(&pwr, &pcfg, JANA_MODE_MAINTENANCE) == JANA_OK);
+    ASSERT_TRUE(jana_pwr_set_policy(&pwr, 0U, JANA_PWR_MAX_GUARD_NS + 1ULL, true) == JANA_ERR_INVALID_ARG);
+}
+
 int main(void)
 {
     test_sched_null_and_invalid_configs();
@@ -1818,6 +2825,13 @@ int main(void)
     test_slot_loader();
     test_health_monitor();
     test_power_mgr();
+    test_ring3_eth();
+    test_ring3_vtd_io();
+    test_ring3_nvme();
+    test_mcdc_space();
+    test_mcdc_pthread();
+    test_mcdc_shell();
+    test_mcdc_hm_pwr();
 
     (void)printf("[JANA-TEST] Assertions run: %u, Failed: %u\n", g_tests_run, g_tests_failed);
     return (g_tests_failed == 0U) ? EXIT_SUCCESS : EXIT_FAILURE;

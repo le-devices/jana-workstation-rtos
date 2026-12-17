@@ -16,7 +16,9 @@
 .global jana_isr_gp
 .global jana_isr_pf
 .global jana_isr_irq0
+.global jana_isr_syscall
 .global jana_isr_default
+.global jana_arch_enter_ring3_selftest
 
 .type jana_isr_de, @function
 jana_isr_de:
@@ -52,6 +54,12 @@ jana_isr_pf:
 jana_isr_irq0:
     pushq $0
     pushq $32
+    jmp jana_isr_common
+
+.type jana_isr_syscall, @function
+jana_isr_syscall:
+    pushq $0
+    pushq $128
     jmp jana_isr_common
 
 .type jana_isr_default, @function
@@ -99,3 +107,50 @@ jana_isr_common:
 
     addq $16, %rsp
     iretq
+
+.type jana_arch_enter_ring3_selftest, @function
+jana_arch_enter_ring3_selftest:
+    pushq %rbx
+    pushq %rbp
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+
+    leaq .Lring3_resume(%rip), %rax
+    movq %rax, g_ring3_resume_rip(%rip)
+    movq %rsp, g_ring3_resume_rsp(%rip)
+
+    movw $0x23, %ax
+    movw %ax, %ds
+    movw %ax, %es
+
+    pushq $0x23
+    pushq %rsi
+    pushq $0x0002
+    pushq $0x1B
+    pushq %rdi
+    iretq
+
+.Lring3_resume:
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %ss
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbp
+    popq %rbx
+    movl $1, %eax
+    ret
+
+.section .bss
+.align 8
+.global g_ring3_resume_rip
+g_ring3_resume_rip:
+    .quad 0
+.global g_ring3_resume_rsp
+g_ring3_resume_rsp:
+    .quad 0

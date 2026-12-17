@@ -10,13 +10,16 @@
 #include "io.h"
 #include "smp.h"
 
-#define JANA_IDT_MASK_16     0xFFFFULL
-#define JANA_IDT_MASK_32     0xFFFFFFFFULL
-#define JANA_IDT_SHIFT_16    16U
-#define JANA_IDT_SHIFT_32    32U
-#define JANA_IDT_UD2_INSN_SZ 2ULL
-#define JANA_PIC_CMD_MASTER  0x0020U
-#define JANA_PIC_EOI         0x20U
+#define JANA_IDT_MASK_16       0xFFFFULL
+#define JANA_IDT_MASK_32       0xFFFFFFFFULL
+#define JANA_IDT_SHIFT_16      16U
+#define JANA_IDT_SHIFT_32      32U
+#define JANA_IDT_UD2_INSN_SZ   2ULL
+#define JANA_IDT_RPL_MASK      3ULL
+#define JANA_IDT_RPL_USER      3ULL
+#define JANA_IDT_RFLAGS_USER   0x0002ULL
+#define JANA_PIC_CMD_MASTER    0x0020U
+#define JANA_PIC_EOI           0x20U
 
 extern void jana_isr_de(void);
 extern void jana_isr_ud(void);
@@ -24,7 +27,10 @@ extern void jana_isr_df(void);
 extern void jana_isr_gp(void);
 extern void jana_isr_pf(void);
 extern void jana_isr_irq0(void);
+extern void jana_isr_syscall(void);
 extern void jana_isr_default(void);
+extern uint64_t g_ring3_resume_rip;
+extern uint64_t g_ring3_resume_rsp;
 
 static jana_idt_entry_t g_idt[JANA_IDT_ENTRIES];
 static jana_hm_state_t *g_idt_hm = NULL;
@@ -34,10 +40,14 @@ static volatile uint64_t g_idt_fault_ticks = 0ULL;
 static volatile uint32_t g_idt_last_action = JANA_HM_ACT_IGNORE;
 static volatile bool g_idt_ud_selftest_armed = false;
 static volatile bool g_idt_ud_caught = false;
+static volatile bool g_idt_ring3_armed = false;
+static volatile bool g_idt_ring3_ping_ok = false;
+static volatile bool g_idt_ring3_done_ok = false;
 
 static void jana_idt_set_gate(uint32_t vec,
                               void (*handler)(void),
-                              uint8_t ist)
+                              uint8_t ist,
+                              uint8_t type_attr)
 {
     uintptr_t hptr = (uintptr_t)handler;
     uint64_t addr = (uint64_t)hptr;
@@ -49,7 +59,7 @@ static void jana_idt_set_gate(uint32_t vec,
     g_idt[vec].offset_lo = (uint16_t)(addr & JANA_IDT_MASK_16);
     g_idt[vec].selector = (uint16_t)JANA_GDT_SEL_KCODE;
     g_idt[vec].ist = ist;
-    g_idt[vec].type_attr = (uint8_t)JANA_IDT_ATTR_INT_GATE;
+    g_idt[vec].type_attr = type_attr;
     g_idt[vec].offset_mid = (uint16_t)((addr >> JANA_IDT_SHIFT_16) & JANA_IDT_MASK_16);
     g_idt[vec].offset_hi = (uint32_t)((addr >> JANA_IDT_SHIFT_32) & JANA_IDT_MASK_32);
     g_idt[vec].zero = 0U;
@@ -69,15 +79,16 @@ jana_status_t jana_idt_init(jana_hm_state_t *hm, uint32_t active_partition_id)
     }
 
     for (v = 0U; v < JANA_IDT_ENTRIES; v++) {
-        jana_idt_set_gate(v, jana_isr_default, JANA_IDT_IST_NONE);
+        jana_idt_set_gate(v, jana_isr_default, JANA_IDT_IST_NONE, JANA_IDT_ATTR_INT_GATE);
     }
 
-    jana_idt_set_gate(JANA_IDT_VEC_DE, jana_isr_de, JANA_IDT_IST_NONE);
-    jana_idt_set_gate(JANA_IDT_VEC_UD, jana_isr_ud, JANA_IDT_IST_NONE);
-    jana_idt_set_gate(JANA_IDT_VEC_DF, jana_isr_df, JANA_IDT_IST_DF);
-    jana_idt_set_gate(JANA_IDT_VEC_GP, jana_isr_gp, JANA_IDT_IST_NONE);
-    jana_idt_set_gate(JANA_IDT_VEC_PF, jana_isr_pf, JANA_IDT_IST_NONE);
-    jana_idt_set_gate(JANA_IDT_VEC_IRQ0, jana_isr_irq0, JANA_IDT_IST_NONE);
+    jana_idt_set_gate(JANA_IDT_VEC_DE, jana_isr_de, JANA_IDT_IST_NONE, JANA_IDT_ATTR_INT_GATE);
+    jana_idt_set_gate(JANA_IDT_VEC_UD, jana_isr_ud, JANA_IDT_IST_NONE, JANA_IDT_ATTR_INT_GATE);
+    jana_idt_set_gate(JANA_IDT_VEC_DF, jana_isr_df, JANA_IDT_IST_DF, JANA_IDT_ATTR_INT_GATE);
+    jana_idt_set_gate(JANA_IDT_VEC_GP, jana_isr_gp, JANA_IDT_IST_NONE, JANA_IDT_ATTR_INT_GATE);
+    jana_idt_set_gate(JANA_IDT_VEC_PF, jana_isr_pf, JANA_IDT_IST_NONE, JANA_IDT_ATTR_INT_GATE);
+    jana_idt_set_gate(JANA_IDT_VEC_IRQ0, jana_isr_irq0, JANA_IDT_IST_NONE, JANA_IDT_ATTR_INT_GATE);
+    jana_idt_set_gate(JANA_IDT_VEC_SYSCALL, jana_isr_syscall, JANA_IDT_IST_NONE, JANA_IDT_ATTR_USER_GATE);
 
     g_idt_hm = hm;
     g_idt_active_part = active_partition_id;
@@ -86,6 +97,9 @@ jana_status_t jana_idt_init(jana_hm_state_t *hm, uint32_t active_partition_id)
     g_idt_last_action = JANA_HM_ACT_IGNORE;
     g_idt_ud_selftest_armed = false;
     g_idt_ud_caught = false;
+    g_idt_ring3_armed = false;
+    g_idt_ring3_ping_ok = false;
+    g_idt_ring3_done_ok = false;
 
     idt_addr = (uintptr_t)&g_idt[0];
     idt_limit = (uint16_t)(sizeof(g_idt) - 1U);
@@ -109,6 +123,18 @@ void jana_idt_arm_ud_selftest(bool enable)
 bool jana_idt_ud_selftest_caught(void)
 {
     return g_idt_ud_caught;
+}
+
+void jana_idt_arm_ring3_selftest(bool enable)
+{
+    g_idt_ring3_ping_ok = false;
+    g_idt_ring3_done_ok = false;
+    g_idt_ring3_armed = enable;
+}
+
+bool jana_idt_ring3_selftest_passed(void)
+{
+    return g_idt_ring3_ping_ok && g_idt_ring3_done_ok;
 }
 
 uint32_t jana_idt_get_irq0_count(void)
@@ -137,6 +163,33 @@ void jana_idt_dispatch(jana_isr_frame_t *frame)
             g_idt_irq0_ticks += 1U;
         }
         jana_outb(JANA_PIC_CMD_MASTER, JANA_PIC_EOI);
+        return;
+    }
+
+    if (vec == (uint64_t)JANA_IDT_VEC_SYSCALL) {
+        if (g_idt_ring3_armed &&
+            ((frame->cs & JANA_IDT_RPL_MASK) == JANA_IDT_RPL_USER) &&
+            (frame->cs == (uint64_t)JANA_GDT_SEL_UCODE_R3) &&
+            (frame->ss == (uint64_t)JANA_GDT_SEL_UDATA_R3)) {
+            if ((frame->rax == JANA_RING3_SYSCALL_PING) &&
+                (frame->rdi == JANA_RING3_ARG_MAGIC)) {
+                g_idt_ring3_ping_ok = true;
+                frame->rax = JANA_RING3_PING_MAGIC;
+                return;
+            }
+            if ((frame->rax == JANA_RING3_SYSCALL_DONE) &&
+                g_idt_ring3_ping_ok &&
+                (frame->rdi == JANA_RING3_PING_MAGIC)) {
+                g_idt_ring3_done_ok = true;
+                g_idt_ring3_armed = false;
+                frame->rip = g_ring3_resume_rip;
+                frame->cs = (uint64_t)JANA_GDT_SEL_KCODE;
+                frame->rflags = JANA_IDT_RFLAGS_USER;
+                frame->rsp = g_ring3_resume_rsp;
+                frame->ss = (uint64_t)JANA_GDT_SEL_KDATA;
+                return;
+            }
+        }
         return;
     }
 

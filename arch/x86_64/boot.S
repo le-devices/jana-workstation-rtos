@@ -52,21 +52,30 @@ _start32:
     cld
     movl $boot_stack_top, %esp
 
-    /* Zerar tabelas de páginas estáticas (3 * 4096 bytes = 3072 dwords) */
+    /* Zerar tabelas de páginas estáticas (4 * 4096 bytes = 4096 dwords) */
     xorl %eax, %eax
     movl $boot_pml4, %edi
-    movl $3072, %ecx
+    movl $4096, %ecx
     rep stosl
 
-    /* PML4[0] -> boot_pdpt (P | RW = 0x03) */
+    /* PML4[0] -> boot_pdpt (P | RW | US = 0x07; PDPT[0]/PDPT[3] mantêm US=0 para kernel/MMIO) */
     movl $boot_pdpt, %eax
-    orl  $0x03, %eax
+    orl  $0x07, %eax
     movl %eax, boot_pml4
 
-    /* PDPT[0] -> boot_pd (P | RW = 0x03) */
+    /* PDPT[0] -> boot_pd (P | RW = 0x03, Supervisor-only) */
     movl $boot_pd, %eax
     orl  $0x03, %eax
     movl %eax, boot_pdpt
+
+    /* PDPT[3] (3..4 GiB) -> boot_pd_mmio (P | RW = 0x03, Supervisor-only) */
+    movl $boot_pd_mmio, %eax
+    orl  $0x03, %eax
+    movl %eax, boot_pdpt + 24
+
+    /* PD_MMIO[503] -> 0xFEE00000 (LAPIC MMIO 2 MiB: P | RW | PWT | PCD | PS = 0x9B) */
+    movl $0xFEE0009B, boot_pd_mmio + (503 * 8)
+    movl $0x00000000, boot_pd_mmio + (503 * 8) + 4
 
     /* PD[0..511] -> Identity map 1 GiB usando páginas de 2 MiB (P | RW | PS = 0x83) */
     xorl %ecx, %ecx
@@ -152,9 +161,13 @@ gdt64_ptr:
 .global boot_pml4
 boot_pml4:
     .skip 4096
+.global boot_pdpt
 boot_pdpt:
     .skip 4096
 boot_pd:
+    .skip 4096
+.global boot_pd_mmio
+boot_pd_mmio:
     .skip 4096
 boot_stack_bottom:
     .skip 16384

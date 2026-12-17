@@ -37,4 +37,11 @@ static inline uint32_t jana_inl(uint16_t port)
     return value;
 }
 
+static inline uint32_t jana_mmio_read32(uint64_t phys_addr)
+{
+    uint32_t value = 0U;
+    __asm__ volatile("movl (%1), %0" : "=r"(value) : "r"(phys_addr) : "memory");
+    return value;
+}
+
 #endif /* JANA_ARCH_X86_64_IO_H */
