@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from typing import Any
 
-from ide import BUILD_DIR, REPO_ROOT
+from ide import BUILD_DIR, IDE_BUILD_DIR, REPO_ROOT
 
 MAX_CORES = 4
 MAX_PARTITIONS = 8
@@ -292,24 +292,14 @@ def get_memory_pml4_wx_map() -> dict[str, Any]:
 
 
 def get_health_monitor_view() -> dict[str, Any]:
-    return {
-        "fault_classes": ["#DE", "#UD", "#DF", "#GP", "#PF", "TSP_OVERRUN", "LINUX_HB_LOSS"],
-        "actions": ["IGNORE", "RESTART_PART", "STOP_PART", "SAFE_MODE"],
-        "heartbeat_states": ["ONLINE", "LOST", "SAFE_DEGRADED"],
-        "default_policies": [
-            {"partition_id": 0, "#DE": "RESTART_PART", "#UD": "STOP_PART", "#DF": "SAFE_MODE", "#GP": "STOP_PART", "#PF": "STOP_PART", "TSP_OVERRUN": "IGNORE", "LINUX_HB_LOSS": "IGNORE"},
-            {"partition_id": 1, "#DE": "RESTART_PART", "#UD": "STOP_PART", "#DF": "SAFE_MODE", "#GP": "STOP_PART", "#PF": "STOP_PART", "TSP_OVERRUN": "IGNORE", "LINUX_HB_LOSS": "SAFE_MODE"},
-            {"partition_id": 2, "#DE": "IGNORE", "#UD": "STOP_PART", "#DF": "SAFE_MODE", "#GP": "STOP_PART", "#PF": "STOP_PART", "TSP_OVERRUN": "IGNORE", "LINUX_HB_LOSS": "IGNORE"},
-        ],
-        "trace_capacity": 16,
-        "sample_trace": [
-            {"seq": 1, "tick": 12, "partition_id": 1, "fault_class": "#UD", "action": "STOP_PART", "rip": "0x02000120", "containment": "sibling partitions unaffected"},
-            {"seq": 2, "tick": 18, "partition_id": 1, "fault_class": "LINUX_HB_LOSS", "action": "IGNORE", "rip": "0x00000000", "containment": "RT-VM fail-operational via VT-d"},
-        ],
-    }
+    from ide.debug_engine import get_live_hm_view
+
+    return get_live_hm_view()
 
 
 def get_debug_tools_status() -> dict[str, Any]:
+    from ide.debug_engine import list_elf_symbols
+
     gdb_script = (
         "# JANA RTOS Workstation GDB Session Script (SPDX-License-Identifier: Apache-2.0)\n"
         "file build/jana-rtos.elf\n"
@@ -326,12 +316,17 @@ def get_debug_tools_status() -> dict[str, Any]:
         "qemu_available": shutil.which("qemu-system-x86_64") is not None,
         "grub_mkrescue_available": shutil.which("grub-mkrescue") is not None,
         "gdb_available": shutil.which("gdb") is not None,
+        "addr2line_available": shutil.which("addr2line") is not None,
+        "nm_available": shutil.which("nm") is not None,
+        "native_debug_engine_available": (IDE_BUILD_DIR / "jana_debug_engine").exists(),
+        "gdb_mi_supported": True,
         "acrn_tools_available": shutil.which("acrnctl") is not None,
         "kernel_elf_exists": (BUILD_DIR / "jana-rtos.elf").exists(),
         "qemu_iso_exists": (BUILD_DIR / "jana-rtos-qemu.iso").exists(),
         "gdb_script": gdb_script,
         "acrn_launch_hint": acrn_launch_hint,
         "qemu_gdb_cmd": "qemu-system-x86_64 -cpu Broadwell -cdrom build/jana-rtos-qemu.iso -display none -serial stdio -s -S",
+        "elf_symbols": list_elf_symbols(limit=12),
     }
 
 

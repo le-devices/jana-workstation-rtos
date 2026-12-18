@@ -203,6 +203,9 @@ studio-native:
 		ide/native/jana_shell_bridge.c -o $(BUILD_DIR)/ide/jana_shell_bridge
 	$(CC) $(WARN_FLAGS) -Iinclude kernel/ivshmem_ipc.c ide/native/jana_linux_peer.c \
 		-o $(BUILD_DIR)/ide/jana_linux_peer
+	$(CC) $(WARN_FLAGS) -g -no-pie -Iinclude kernel/tsp_sched.c kernel/mc_sched.c kernel/space_part.c \
+		kernel/spsc_ring.c kernel/slot_loader.c kernel/hm.c kernel/power_mgr.c posix/posix_time.c \
+		ide/native/jana_debug_engine.c -o $(BUILD_DIR)/ide/jana_debug_engine
 
 studio-test: studio-native
 	$(PYTHON) -m unittest tests/test_ide_studio.py -v

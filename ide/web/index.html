@@ -24,8 +24,9 @@
     <button class="tab active" data-tab="sdd">1. SDD Editor &amp; Codegen</button>
     <button class="tab" data-tab="acrn">2. ACRN Topology XML</button>
     <button class="tab" data-tab="verify">3. Verification &amp; Traceability</button>
-    <button class="tab" data-tab="tsp">4. TSP / Memory / HM / Debug</button>
+    <button class="tab" data-tab="tsp">4. TSP / Memory / Live HM</button>
     <button class="tab" data-tab="deploy">5. Ring 3 Shell &amp; Deploy / IPC</button>
+    <button class="tab" data-tab="debug">6. Live Debugger &amp; Inspector</button>
   </nav>
 
   <main class="workspace">
@@ -45,16 +46,26 @@
 
         <section class="panel editor-panel">
           <div class="panel-hdr">
-            <h3 id="editor-title">Select a file</h3>
+            <div class="row-actions">
+              <h3 id="editor-title">Select a file</h3>
+              <span class="tag" id="editor-dirty" style="display:none">unsaved*</span>
+              <span class="tag" id="editor-cursor">Ln 1, Col 1</span>
+            </div>
             <div class="row-actions">
               <span class="tag" id="editor-lang">text</span>
               <button class="btn-sm" id="btn-toggle-edit">Edit Source</button>
+              <button class="btn-sm" id="btn-complete" title="Ctrl+Space">Autocomplete</button>
+              <button class="btn-sm" id="btn-hover">Hover</button>
+              <button class="btn-sm" id="btn-goto-def" title="F12 / Alt+Click">Go to Def</button>
+              <button class="btn-sm btn-ok" id="btn-save-file" title="Ctrl+S">Save</button>
               <button class="btn-sm" id="btn-analyze-file">Analyze C11 / ACSL / TLA+</button>
             </div>
           </div>
+          <div id="editor-hover-box" class="hover-bar" style="display:none"></div>
           <div class="code-container" id="code-container">
             <pre class="code-highlight" id="code-highlight"></pre>
             <textarea id="code-editor" spellcheck="false"></textarea>
+            <div class="autocomplete-popup" id="autocomplete-popup" style="display:none"></div>
           </div>
           <div class="panel-hdr mt"><h3>Inline Diagnostics (LSP / Syntax / Guardrails)</h3></div>
           <div id="editor-diags" class="diag-list"></div>
@@ -159,7 +170,7 @@
       </div>
     </section>
 
-    <!-- TAB 4: TSP Schedule Editor, PML4/W^X Map, HM, QEMU/GDB -->
+    <!-- TAB 4: TSP Schedule Editor, PML4/W^X Map, Live HM, QEMU/GDB -->
     <section class="tab-pane" id="tab-tsp">
       <div class="grid-2">
         <div class="panel">
@@ -170,15 +181,49 @@
           <textarea id="tsp-json" class="json-editor"></textarea>
           <div id="tsp-status" class="status-banner mt-sm"></div>
           <div id="tsp-timeline" class="timeline-box mt-sm"></div>
+          <div class="panel-hdr mt"><h3>Static Memory / PML4 / W^X Map</h3></div>
+          <div id="memmap-view" class="small-list"></div>
         </div>
         <div class="panel">
-          <div class="panel-hdr"><h3>Static Memory / PML4 / W^X Map &amp; Health Monitor</h3></div>
-          <div id="memmap-view" class="small-list"></div>
-          <div class="panel-hdr mt"><h3>Health Monitor Policies &amp; Trace</h3></div>
-          <div id="hm-view" class="small-list"></div>
+          <div class="panel-hdr">
+            <h3>Live Health Monitor (kernel/hm.c) &amp; RIP Trace</h3>
+            <div class="row-actions">
+              <button class="btn-sm" id="btn-hm-refresh">Refresh HM</button>
+              <button class="btn-sm btn-warn" id="btn-hm-reset">Reset HM</button>
+            </div>
+          </div>
+          <div id="hm-status-msg" class="status-banner" style="display:none"></div>
+          <div id="hm-parts-view" class="small-list"></div>
+          <div class="row-actions mt-sm">
+            <label>Part: <select id="hm-fault-part" class="input inline-num"><option value="0">P0</option><option value="1" selected>P1</option><option value="2">P2</option></select></label>
+            <label>Fault:
+              <select id="hm-fault-class" class="input inline-num" style="width:120px">
+                <option value="#DE">#DE</option>
+                <option value="#UD" selected>#UD</option>
+                <option value="#DF">#DF</option>
+                <option value="#GP">#GP</option>
+                <option value="#PF">#PF</option>
+                <option value="TSP_OVERRUN">TSP_OVERRUN</option>
+                <option value="LINUX_HB_LOSS">LINUX_HB_LOSS</option>
+              </select>
+            </label>
+            <label>RIP: <select id="hm-rip-preset" class="input inline-input" style="width:170px"></select></label>
+            <input id="hm-rip-custom" class="input inline-input" style="width:140px" placeholder="0x... custom RIP" />
+            <button class="btn-sm btn-warn" id="btn-hm-inject">Inject Fault</button>
+          </div>
+          <div class="row-actions mt-sm">
+            <span id="hm-hb-badge" class="tag">HB: ONLINE</span>
+            <button class="btn-xs" id="btn-hm-hb-feed">Feed Linux Heartbeat</button>
+            <button class="btn-xs" id="btn-hm-hb-tick">Tick HB Watchdog</button>
+          </div>
+          <div id="hm-view" class="small-list mt-sm"></div>
+
           <div class="panel-hdr mt">
-            <h3>QEMU / GDB / ACRN Debug</h3>
-            <button class="btn-sm" id="btn-run-qemu">Run QEMU Selftest</button>
+            <h3>QEMU / GDB / ACRN Debug Tools</h3>
+            <div class="row-actions">
+              <button class="btn-sm" id="btn-open-live-dbg">Open Live Debugger Tab</button>
+              <button class="btn-sm" id="btn-run-qemu">Run QEMU Selftest</button>
+            </div>
           </div>
           <pre id="debug-out" class="output-box"></pre>
         </div>
@@ -227,6 +272,112 @@
             <button class="btn" id="btn-run-ipc">Run Exchange</button>
           </div>
           <pre id="ipc-out" class="output-box mt-sm"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: Interactive Live Debugger, Variable/Array Inspector & Live Memory Edit -->
+    <section class="tab-pane" id="tab-debug">
+      <div class="panel mb-sm">
+        <div class="panel-hdr">
+          <div class="row-actions">
+            <h3>Live RTOS Debugger &amp; Memory Inspector</h3>
+            <span class="tag pub" id="dbg-session-badge">PAUSED</span>
+            <span class="tag" id="dbg-tick-badge">tick=0 | core=0 | part=0</span>
+            <select id="dbg-backend-sel" class="input inline-input" style="width:210px">
+              <option value="native-rtos" selected>Native Live RTOS Engine (kernel/*.c)</option>
+              <option value="gdb-mi2">GDB/MI v2 (QEMU :1234 / ELF)</option>
+            </select>
+          </div>
+          <div class="row-actions">
+            <button class="btn-sm" id="dbg-btn-step">Step</button>
+            <button class="btn-sm" id="dbg-btn-continue">Continue</button>
+            <button class="btn-sm" id="dbg-btn-reset">Reset RTOS</button>
+            <button class="btn-sm btn-warn" id="dbg-btn-stop">Stop</button>
+            <button class="btn-sm" id="dbg-btn-refresh">Refresh Inspect</button>
+          </div>
+        </div>
+        <div id="dbg-gdb-bar" class="row-actions mt-sm" style="display:none">
+          <label>ELF: <input id="dbg-gdb-elf" class="input inline-input" style="width:190px" value="build/jana-rtos.elf" /></label>
+          <label>Remote (empty=native): <input id="dbg-gdb-remote" class="input inline-input" style="width:160px" value="127.0.0.1:1234" /></label>
+          <button class="btn-sm" id="dbg-gdb-connect">Connect / Start GDB</button>
+        </div>
+        <div id="dbg-status-banner" class="status-banner mt-sm">Connected to live verified RTOS modules.</div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Left column: Breakpoints, Call Stack, Registers, Live Variables -->
+        <div class="panel">
+          <div class="panel-hdr"><h3>Breakpoints &amp; Call Stack</h3></div>
+          <div class="row-actions">
+            <input id="dbg-bp-input" class="input flex1" placeholder="Function or file:line (e.g. jana_mc_sched_tick_core, jana_hm_hb_tick)" value="jana_hm_hb_tick" />
+            <button class="btn-sm" id="dbg-bp-add">Add BP</button>
+            <button class="btn-xs" id="dbg-bp-clear">Clear</button>
+          </div>
+          <div id="dbg-bp-list" class="small-list mt-sm" style="max-height:100px"></div>
+
+          <div class="grid-2 mt-sm">
+            <div>
+              <h4>Call Stack (click to open source)</h4>
+              <div id="dbg-callstack" class="small-list" style="max-height:120px"></div>
+            </div>
+            <div>
+              <h4>x86_64 Registers</h4>
+              <div id="dbg-registers" class="small-list" style="max-height:120px"></div>
+            </div>
+          </div>
+
+          <div class="panel-hdr mt">
+            <h3>Live Variables (Name · C Type · sizeof · Address · Value · Live Edit)</h3>
+            <input id="dbg-var-filter" class="input inline-input" style="width:180px" placeholder="Filter variables..." />
+          </div>
+          <div id="dbg-write-status" class="status-banner mt-sm" style="display:none"></div>
+          <div class="table-wrap mt-sm">
+            <table class="dbg-table" id="dbg-var-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>C Type</th>
+                  <th>Size</th>
+                  <th>Memory Addr</th>
+                  <th>Dec / Hex</th>
+                  <th>Live Edit</th>
+                </tr>
+              </thead>
+              <tbody id="dbg-var-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Right column: Array Visualizer (Table + SVG + Hex/ASCII Memory Dump) -->
+        <div class="panel">
+          <div class="panel-hdr">
+            <h3>Array Visualizer &amp; Inline Element Editor</h3>
+            <select id="dbg-array-select" class="input inline-input" style="width:280px"></select>
+          </div>
+          <div id="dbg-array-meta" class="status-banner"></div>
+          <div id="dbg-array-svg" class="svg-chart-box mt-sm"></div>
+          <div class="table-wrap mt-sm" style="max-height:240px">
+            <table class="dbg-table" id="dbg-array-table">
+              <thead id="dbg-array-thead"></thead>
+              <tbody id="dbg-array-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="panel-hdr mt">
+            <h3>Live Memory Dump (Hex + ASCII)</h3>
+            <div class="row-actions">
+              <input id="dbg-mem-target" class="input inline-input" style="width:170px" value="g_telemetry_samples" />
+              <select id="dbg-mem-len" class="input inline-num">
+                <option value="32">32B</option>
+                <option value="64" selected>64B</option>
+                <option value="128">128B</option>
+                <option value="256">256B</option>
+              </select>
+              <button class="btn-sm" id="dbg-btn-mem">Dump</button>
+            </div>
+          </div>
+          <pre id="dbg-mem-dump" class="output-box tall"></pre>
         </div>
       </div>
     </section>

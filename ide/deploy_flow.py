@@ -23,6 +23,7 @@ from ide.sdd_lsp import FREESTANDING_CFLAGS, HOST_CFLAGS
 
 SHELL_BRIDGE_BIN = IDE_BUILD_DIR / "jana_shell_bridge"
 LINUX_PEER_BIN = IDE_BUILD_DIR / "jana_linux_peer"
+DEBUG_ENGINE_BIN = IDE_BUILD_DIR / "jana_debug_engine"
 DEFAULT_SHELL_STATE = IDE_BUILD_DIR / "shell_session_state.bin"
 DEFAULT_IVSHMEM_BACKING = IDE_BUILD_DIR / "ivshmem_uio_sim.bin"
 
@@ -99,9 +100,44 @@ def ensure_native_tools_built(force: bool = False) -> dict[str, Any]:
         if proc.returncode != 0:
             raise RuntimeError(f"Failed to build jana_linux_peer:\n{proc.stderr}")
 
+    debug_deps = [
+        REPO_ROOT / "kernel" / "tsp_sched.c",
+        REPO_ROOT / "kernel" / "mc_sched.c",
+        REPO_ROOT / "kernel" / "space_part.c",
+        REPO_ROOT / "kernel" / "spsc_ring.c",
+        REPO_ROOT / "kernel" / "slot_loader.c",
+        REPO_ROOT / "kernel" / "hm.c",
+        REPO_ROOT / "kernel" / "power_mgr.c",
+        REPO_ROOT / "posix" / "posix_time.c",
+        IDE_ROOT / "native" / "jana_debug_engine.c",
+    ]
+    if force or _needs_rebuild(DEBUG_ENGINE_BIN, debug_deps):
+        cmd = [
+            gcc_bin,
+            *HOST_CFLAGS,
+            "-g",
+            "-Wstrict-prototypes",
+            "-Wmissing-prototypes",
+            "-Wcast-qual",
+            "-Wundef",
+            "-Wdouble-promotion",
+            "-Wnull-dereference",
+            "-Wformat=2",
+            "-fanalyzer",
+            "-no-pie",
+            f"-I{REPO_ROOT / 'include'}",
+            *[str(p) for p in debug_deps],
+            "-o",
+            str(DEBUG_ENGINE_BIN),
+        ]
+        proc = subprocess.run(cmd, cwd=str(REPO_ROOT), text=True, capture_output=True, timeout=60)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Failed to build jana_debug_engine:\n{proc.stderr}")
+
     return {
         "shell_bridge": str(SHELL_BRIDGE_BIN),
         "linux_peer": str(LINUX_PEER_BIN),
+        "debug_engine": str(DEBUG_ENGINE_BIN),
         "built": True,
     }
 

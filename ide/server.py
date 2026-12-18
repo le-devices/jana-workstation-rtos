@@ -22,7 +22,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from ide import IDE_ROOT  # noqa: E402
-from ide import acrn_assistant, codegen, deploy_flow, sdd_lsp, tsp_tools, verification_panel  # noqa: E402
+from ide import acrn_assistant, codegen, debug_engine, deploy_flow, sdd_lsp, tsp_tools, verification_panel  # noqa: E402
 
 WEB_DIR = IDE_ROOT / "web"
 
@@ -101,6 +101,20 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(tsp_tools.get_health_monitor_view())
             elif route == "/api/debug/status":
                 self._send_json(tsp_tools.get_debug_tools_status())
+            elif route == "/api/debug/state":
+                backend = (qs.get("backend") or ["native-rtos"])[0]
+                mem_target = (qs.get("mem_target") or ["g_telemetry_samples"])[0]
+                mem_len = int((qs.get("mem_len") or ["64"])[0])
+                self._send_json(debug_engine.get_debug_state(backend=backend, mem_target=mem_target, mem_len=mem_len))
+            elif route == "/api/debug/inspect":
+                name = (qs.get("name") or [None])[0]
+                backend = (qs.get("backend") or ["native-rtos"])[0]
+                self._send_json(debug_engine.inspect_variables(name=name, backend=backend))
+            elif route == "/api/debug/memory":
+                target = (qs.get("target") or qs.get("addr") or ["g_telemetry_samples"])[0]
+                length = int((qs.get("length") or ["64"])[0])
+                backend = (qs.get("backend") or ["native-rtos"])[0]
+                self._send_json(debug_engine.read_live_memory(target=target, length=length, backend=backend))
             else:
                 self._send_json({"error": f"Unknown GET endpoint: {route}"}, status=404)
         except Exception as exc:
@@ -117,6 +131,30 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                 content = body.get("content")
                 run_compiler = bool(body.get("run_compiler", False))
                 self._send_json(sdd_lsp.analyze_document(rel, content=content, run_compiler=run_compiler))
+            elif route == "/api/file/save":
+                rel = str(body.get("path", ""))
+                content = body.get("content")
+                run_compiler = bool(body.get("run_compiler", False))
+                self._send_json(sdd_lsp.save_document(rel, content=content, run_compiler=run_compiler))
+            elif route == "/api/lsp/complete":
+                rel = str(body.get("path", ""))
+                content = body.get("content")
+                line = int(body.get("line", 1))
+                col = int(body.get("col", 1))
+                prefix = body.get("prefix")
+                self._send_json(sdd_lsp.complete_document(rel, content=content, line=line, col=col, prefix=prefix))
+            elif route == "/api/lsp/hover":
+                rel = str(body.get("path", ""))
+                content = body.get("content")
+                line = int(body.get("line", 1))
+                col = int(body.get("col", 1))
+                self._send_json(sdd_lsp.hover_document(rel, content=content, line=line, col=col))
+            elif route == "/api/lsp/definition":
+                rel = str(body.get("path", ""))
+                content = body.get("content")
+                line = int(body.get("line", 1))
+                col = int(body.get("col", 1))
+                self._send_json(sdd_lsp.goto_definition(rel, content=content, line=line, col=col))
             elif route == "/api/compile-commands":
                 self._send_json(sdd_lsp.generate_compile_commands())
             elif route == "/api/acrn/validate":
@@ -176,6 +214,65 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(tsp_tools.validate_mc_schedule(body))
             elif route == "/api/debug/qemu":
                 self._send_json(tsp_tools.run_qemu_selftest())
+            elif route == "/api/debug/start":
+                self._send_json(
+                    debug_engine.start_debug_session(
+                        backend=str(body.get("backend", "native-rtos")),
+                        elf_path=str(body.get("elf_path", "build/jana-rtos.elf")),
+                        remote=str(body.get("remote", "127.0.0.1:1234")),
+                    )
+                )
+            elif route == "/api/debug/control":
+                self._send_json(
+                    debug_engine.control_debug(
+                        action=str(body.get("action", "step")),
+                        backend=str(body.get("backend", "native-rtos")),
+                        mem_target=str(body.get("mem_target", "g_telemetry_samples")),
+                        mem_len=int(body.get("mem_len", 64)),
+                    )
+                )
+            elif route == "/api/debug/breakpoint":
+                self._send_json(
+                    debug_engine.manage_breakpoint(
+                        action=str(body.get("action", "add")),
+                        location=str(body.get("location", "")),
+                        bp_id=int(body["id"]) if body.get("id") is not None else None,
+                        backend=str(body.get("backend", "native-rtos")),
+                    )
+                )
+            elif route == "/api/debug/write":
+                self._send_json(
+                    debug_engine.write_live_variable(
+                        expr=str(body.get("expr", "")),
+                        value=body.get("value", ""),
+                        backend=str(body.get("backend", "native-rtos")),
+                    )
+                )
+            elif route == "/api/hm/fault":
+                self._send_json(
+                    debug_engine.inject_hm_fault(
+                        part_id=int(body.get("part_id", 0)),
+                        fault_class=body.get("fault_class", "#UD"),
+                        rip=body.get("rip", "0x0"),
+                        err_code=body.get("err_code", "0x0"),
+                        tick=int(body["tick"]) if body.get("tick") is not None else None,
+                    )
+                )
+            elif route == "/api/hm/recover":
+                self._send_json(debug_engine.recover_hm_partition(part_id=int(body.get("part_id", 0))))
+            elif route == "/api/hm/reset":
+                self._send_json(debug_engine.reset_hm_state())
+            elif route == "/api/hm/heartbeat":
+                self._send_json(
+                    debug_engine.hm_heartbeat_op(
+                        action=str(body.get("action", "tick")),
+                        seq=int(body["seq"]) if body.get("seq") is not None else None,
+                        linux_part_id=int(body.get("linux_part_id", 1)),
+                        tick=int(body["tick"]) if body.get("tick") is not None else None,
+                    )
+                )
+            elif route == "/api/hm/resolve-rip":
+                self._send_json(debug_engine.resolve_rip_symbol(rip_val=body.get("rip", "0x0")))
             elif route == "/api/shell/exec":
                 raw_elf = body.get("elf_path")
                 elf_p = sdd_lsp.resolve_repo_path(str(raw_elf)) if raw_elf else None

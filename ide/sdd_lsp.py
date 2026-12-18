@@ -61,6 +61,7 @@ HOST_C_SOURCES = [
     "tests/test_tsp_sched.c",
     "ide/native/jana_shell_bridge.c",
     "ide/native/jana_linux_peer.c",
+    "ide/native/jana_debug_engine.c",
 ]
 
 FREESTANDING_CFLAGS = [
@@ -637,4 +638,625 @@ def analyze_document(rel_path: str, content: str | None = None, run_compiler: bo
         "error_count": sum(1 for d in diags if d["severity"] == "error"),
         "warning_count": sum(1 for d in diags if d["severity"] == "warning"),
         "line_count": len(content.splitlines()),
+    }
+
+
+C11_KEYWORDS_TYPES = [
+    ("uint8_t", "Type", "stdint.h — unsigned 8-bit integer (1B)"),
+    ("uint16_t", "Type", "stdint.h — unsigned 16-bit integer (2B)"),
+    ("uint32_t", "Type", "stdint.h — unsigned 32-bit integer (4B)"),
+    ("uint64_t", "Type", "stdint.h — unsigned 64-bit integer (8B)"),
+    ("int8_t", "Type", "stdint.h — signed 8-bit integer (1B)"),
+    ("int16_t", "Type", "stdint.h — signed 16-bit integer (2B)"),
+    ("int32_t", "Type", "stdint.h — signed 32-bit integer (4B)"),
+    ("int64_t", "Type", "stdint.h — signed 64-bit integer (8B)"),
+    ("size_t", "Type", "stddef.h — unsigned size type"),
+    ("ssize_t", "Type", "unistd.h — signed size type"),
+    ("bool", "Type", "stdbool.h — C11 boolean"),
+    ("true", "Keyword", "stdbool.h — boolean true"),
+    ("false", "Keyword", "stdbool.h — boolean false"),
+    ("void", "Keyword", "C11 void type"),
+    ("static", "Keyword", "C11 static linkage / storage"),
+    ("inline", "Keyword", "C11 inline function"),
+    ("const", "Keyword", "C11 immutable qualifier"),
+    ("typedef", "Keyword", "C11 type alias"),
+    ("struct", "Keyword", "C11 composite struct"),
+    ("enum", "Keyword", "C11 enumeration"),
+    ("_Static_assert", "Keyword", "C11 compile-time assertion"),
+    ("sizeof", "Keyword", "C11 compile-time byte size operator"),
+    ("return", "Keyword", "C11 function return"),
+    ("if", "Keyword", "C11 conditional branch"),
+    ("else", "Keyword", "C11 alternate branch"),
+    ("for", "Keyword", "C11 bounded loop"),
+    ("while", "Keyword", "C11 loop"),
+    ("switch", "Keyword", "C11 multi-way branch"),
+]
+
+POSIX_PSE51_PSE52_ITEMS = [
+    ("clock_gettime", "Function", "int clock_gettime(clockid_t clk_id, struct timespec *tp) — POSIX PSE51"),
+    ("clock_getres", "Function", "int clock_getres(clockid_t clk_id, struct timespec *res) — POSIX PSE51"),
+    ("clock_nanosleep", "Function", "int clock_nanosleep(clockid_t clk_id, int flags, const struct timespec *req, struct timespec *rem)"),
+    ("CLOCK_MONOTONIC", "Macro", "POSIX monotonic clock identifier"),
+    ("TIMER_ABSTIME", "Macro", "clock_nanosleep absolute time flag"),
+    ("sched_get_priority_min", "Function", "int sched_get_priority_min(int policy) — POSIX PSE51"),
+    ("sched_get_priority_max", "Function", "int sched_get_priority_max(int policy) — POSIX PSE51"),
+    ("SCHED_FIFO", "Macro", "POSIX deterministic FIFO scheduling policy"),
+    ("SCHED_RR", "Macro", "POSIX round-robin scheduling policy"),
+    ("sysconf", "Function", "long sysconf(int name) — query _SC_NPROCESSORS_CONF / _SC_NPROCESSORS_ONLN"),
+    ("_SC_NPROCESSORS_CONF", "Macro", "Configured processor count"),
+    ("_SC_NPROCESSORS_ONLN", "Macro", "Online processor count"),
+    ("pthread_create", "Function", "int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start)(void *), void *arg)"),
+    ("pthread_attr_init", "Function", "int pthread_attr_init(pthread_attr_t *attr)"),
+    ("pthread_attr_setschedparam", "Function", "int pthread_attr_setschedparam(pthread_attr_t *attr, const struct sched_param *param)"),
+    ("pthread_mutex_init", "Function", "int pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr)"),
+    ("pthread_mutex_lock", "Function", "int pthread_mutex_lock(pthread_mutex_t *mutex)"),
+    ("pthread_mutex_unlock", "Function", "int pthread_mutex_unlock(pthread_mutex_t *mutex)"),
+    ("pthread_mutexattr_setprotocol", "Function", "int pthread_mutexattr_setprotocol(pthread_mutexattr_t *attr, int protocol)"),
+    ("PTHREAD_PRIO_PROTECT", "Macro", "Priority ceiling mutex protocol (zero priority inversion)"),
+    ("sem_init", "Function", "int sem_init(sem_t *sem, int pshared, unsigned int value)"),
+    ("sem_trywait", "Function", "int sem_trywait(sem_t *sem)"),
+    ("sem_post", "Function", "int sem_post(sem_t *sem)"),
+    ("shm_open", "Function", "int shm_open(const char *name, int oflag, mode_t mode) — PSE52"),
+    ("mmap", "Function", "void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset)"),
+    ("munmap", "Function", "int munmap(void *addr, size_t len)"),
+    ("mq_open", "Function", "mqd_t mq_open(const char *name, int oflag, ...) — PSE52"),
+    ("mq_send", "Function", "int mq_send(mqd_t mqdes, const char *msg_ptr, size_t msg_len, unsigned int msg_prio)"),
+    ("mq_receive", "Function", "ssize_t mq_receive(mqd_t mqdes, char *msg_ptr, size_t msg_len, unsigned int *msg_prio)"),
+    ("mq_close", "Function", "int mq_close(mqd_t mqdes)"),
+    ("write", "Function", "ssize_t write(int fd, const void *buf, size_t count)"),
+    ("close", "Function", "int close(int fd)"),
+    ("O_RDONLY", "Macro", "Open read-only flag"),
+    ("O_RDWR", "Macro", "Open read-write flag"),
+    ("O_CREAT", "Macro", "Create object if missing"),
+    ("PROT_READ", "Macro", "Page readable"),
+    ("PROT_WRITE", "Macro", "Page writable (W^X enforces !PROT_EXEC)"),
+]
+
+ACSL_COMPLETIONS = [
+    ("requires", "ACSL", "Function precondition clause"),
+    ("ensures", "ACSL", "Function postcondition clause"),
+    ("assigns", "ACSL", "Frame condition listing modified locations"),
+    ("behavior", "ACSL", "Named behavior specification block"),
+    ("assumes", "ACSL", "Hypothesis inside a behavior block"),
+    ("complete behaviors;", "ACSL", "All behavior assumes cover preconditions"),
+    ("disjoint behaviors;", "ACSL", "Behavior assumes are mutually exclusive"),
+    ("\\valid", "ACSL", "\\valid(p) — valid read/write pointer"),
+    ("\\valid_read", "ACSL", "\\valid_read(p) — valid readable pointer"),
+    ("\\separated", "ACSL", "\\separated(p, q) — non-aliasing memory regions"),
+    ("\\old", "ACSL", "\\old(expr) — pre-state value"),
+    ("\\result", "ACSL", "Return value of the function"),
+    ("\\forall", "ACSL", "Universal quantifier"),
+    ("\\exists", "ACSL", "Existential quantifier"),
+    ("\\true", "ACSL", "Logic truth value"),
+    ("\\false", "ACSL", "Logic false value"),
+    ("loop invariant", "ACSL", "Inductive loop invariant"),
+    ("loop assigns", "ACSL", "Loop frame condition"),
+    ("loop variant", "ACSL", "Termination measure (strictly decreasing)"),
+    ("assert", "ACSL", "Point assertion (one per /*@ ... */ block)"),
+    ("predicate", "ACSL", "ACSL logic predicate definition"),
+    ("logic", "ACSL", "ACSL logic function definition"),
+]
+
+TLAPLUS_COMPLETIONS = [
+    ("MODULE", "TLA+", "---- MODULE Name ----"),
+    ("EXTENDS", "TLA+", "Import standard modules (Naturals, Integers, Sequences, FiniteSets)"),
+    ("CONSTANTS", "TLA+", "Declare constant parameters"),
+    ("VARIABLES", "TLA+", "Declare state variables"),
+    ("Init", "TLA+", "Initial state predicate"),
+    ("Next", "TLA+", "Next-state transition relation"),
+    ("Spec", "TLA+", "Temporal formula Init /\\ [][Next]_vars"),
+    ("INVARIANT", "TLA+", "State invariant property"),
+    ("PROPERTY", "TLA+", "Temporal liveness property"),
+    ("THEOREM", "TLA+", "TLA+ theorem"),
+    ("UNCHANGED", "TLA+", "UNCHANGED <<vars>>"),
+    ("LET", "TLA+", "Local binding LET x == ... IN ..."),
+    ("IF", "TLA+", "IF cond THEN a ELSE b"),
+    ("Naturals", "TLA+", "Standard module Naturals"),
+    ("FiniteSets", "TLA+", "Standard module FiniteSets (Cardinality)"),
+    ("Sequences", "TLA+", "Standard module Sequences"),
+]
+
+_SYMBOL_INDEX_CACHE: dict[str, Any] | None = None
+SAFE_SAVE_REJECT_PREFIXES = (".git/", "build/", "tools/", ".frama-c/", "states/", "__pycache__/")
+SAFE_SAVE_REJECT_PARTS = {".git", "build", "tools", ".frama-c", "states", "__pycache__"}
+SAFE_SAVE_ALLOWED_EXTS = {".c", ".h", ".S", ".ld", ".py", ".tla", ".cfg", ".xml", ".md", ".sh", ".json", ".js", ".css", ".html", ".txt"}
+
+
+def invalidate_symbol_index() -> None:
+    global _SYMBOL_INDEX_CACHE
+    _SYMBOL_INDEX_CACHE = None
+
+
+def build_project_symbol_index(force: bool = False) -> dict[str, Any]:
+    """Index functions, typedef structs (with fields), macros, and ACSL predicates across JANA sources."""
+    global _SYMBOL_INDEX_CACHE
+    if _SYMBOL_INDEX_CACHE is not None and not force:
+        return _SYMBOL_INDEX_CACHE
+
+    functions: dict[str, dict[str, Any]] = {}
+    structs: dict[str, dict[str, Any]] = {}
+    macros: dict[str, dict[str, Any]] = {}
+    predicates: dict[str, dict[str, Any]] = {}
+
+    scan_dirs = ["include", "kernel", "posix", "shell", "drivers", "arch", "ide"]
+    fn_sig_re = re.compile(
+        r"^(?:static\s+)?(?:inline\s+)?([a-zA-Z_][a-zA-Z0-9_\s\*]*?)\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^;{}]*)\)\s*(?:;|\{)",
+        re.MULTILINE,
+    )
+    struct_re = re.compile(r"typedef\s+struct\s*\{([^}]*)\}\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*;", re.DOTALL)
+    field_re = re.compile(r"^\s*([a-zA-Z_][a-zA-Z0-9_\s\*]+?)\s+([a-zA-Z_][a-zA-Z0-9_]*)(?:\s*\[([^\]]+)\])?\s*;\s*$")
+    macro_re = re.compile(r"^\s*#\s*define\s+([A-Z][A-Z0-9_]+)\s+([^\n/]+)", re.MULTILINE)
+    pred_re = re.compile(r"^\s*(?:predicate|logic\s+[a-zA-Z_]+)\s+(jana_[a-zA-Z0-9_]+)", re.MULTILINE)
+
+    for folder in scan_dirs:
+        base = REPO_ROOT / folder
+        if not base.exists():
+            continue
+        for p in sorted(base.rglob("*")):
+            if not p.is_file() or p.suffix not in {".h", ".c"} or "__pycache__" in p.parts:
+                continue
+            rel = str(p.relative_to(REPO_ROOT)).replace("\\", "/")
+            text = p.read_text(encoding="utf-8", errors="replace")
+
+            file_reqs: list[str] = []
+            for rm in REQ_TAG_RE.finditer(text[:1200]):
+                for rid in ID_RE.findall(rm.group(1)):
+                    if rid not in file_reqs:
+                        file_reqs.append(rid)
+
+            for m in macro_re.finditer(text):
+                name = m.group(1)
+                val = m.group(2).strip()
+                line_no = text[: m.start()].count("\n") + 1
+                macros.setdefault(name, {"name": name, "value": val, "file": rel, "line": line_no})
+
+            for m in struct_re.finditer(text):
+                body, sname = m.group(1), m.group(2)
+                line_no = text[: m.start()].count("\n") + 1
+                fields: list[dict[str, str]] = []
+                for fline in body.splitlines():
+                    fm = field_re.match(fline)
+                    if fm:
+                        ftype = re.sub(r"\s+", " ", fm.group(1).strip())
+                        fname = fm.group(2).strip()
+                        arr = f"[{fm.group(3).strip()}]" if fm.group(3) else ""
+                        fields.append({"name": fname, "type": f"{ftype}{arr}"})
+                structs[sname] = {"name": sname, "fields": fields, "file": rel, "line": line_no}
+
+            for m in pred_re.finditer(text):
+                pname = m.group(1)
+                line_no = text[: m.start()].count("\n") + 1
+                predicates.setdefault(pname, {"name": pname, "file": rel, "line": line_no})
+
+            for m in fn_sig_re.finditer(text):
+                ret_t = re.sub(r"\s+", " ", m.group(1).strip())
+                fname = m.group(2).strip()
+                params = re.sub(r"\s+", " ", m.group(3).strip())
+                if fname in {"if", "for", "while", "switch", "else", "sizeof"}:
+                    continue
+                line_no = text[: m.start()].count("\n") + 1
+                is_def = m.group(0).rstrip().endswith("{")
+                existing = functions.get(fname)
+                # Prefer .c definition over .h declaration for go-to-definition, or keep header signature
+                if existing is None or (is_def and not existing.get("is_def", False)):
+                    functions[fname] = {
+                        "name": fname,
+                        "signature": f"{ret_t} {fname}({params})",
+                        "return_type": ret_t,
+                        "file": rel,
+                        "line": line_no,
+                        "is_def": is_def,
+                        "reqs": file_reqs,
+                    }
+
+    _SYMBOL_INDEX_CACHE = {
+        "functions": functions,
+        "structs": structs,
+        "macros": macros,
+        "predicates": predicates,
+    }
+    return _SYMBOL_INDEX_CACHE
+
+
+def _extract_word_at(content: str, line_1: int, col_1: int) -> tuple[str, str, str]:
+    """Return (prefix_before_cursor, full_word_under_cursor, line_prefix_before_cursor)."""
+    lines = content.splitlines()
+    if line_1 < 1 or line_1 > len(lines):
+        return "", "", ""
+    line_str = lines[line_1 - 1]
+    idx = max(0, min(len(line_str), col_1 - 1))
+    left = line_str[:idx]
+    right = line_str[idx:]
+    m_left = re.search(r"([\\A-Za-z_][A-Za-z0-9_]*)$", left)
+    m_right = re.match(r"^([A-Za-z0-9_]*)", right)
+    prefix = m_left.group(1) if m_left else ""
+    full = prefix + (m_right.group(1) if m_right else "")
+    return prefix, full, left
+
+
+def _is_inside_acsl(content: str, line_1: int, col_1: int) -> bool:
+    lines = content.splitlines()
+    upto = "\n".join(lines[: max(0, line_1 - 1)])
+    if line_1 >= 1 and line_1 <= len(lines):
+        upto += ("\n" if upto else "") + lines[line_1 - 1][: max(0, col_1 - 1)]
+    last_open = upto.rfind("/*@")
+    last_close = upto.rfind("*/")
+    if last_open > last_close:
+        return True
+    cur_line = lines[line_1 - 1] if 1 <= line_1 <= len(lines) else ""
+    return "//@" in cur_line[: max(0, col_1 - 1)]
+
+
+def _query_clangd_lsp_action(method: str, rel_path: str, content: str, line_1: int, col_1: int) -> Any:
+    clangd_bin = shutil.which("clangd")
+    if clangd_bin is None:
+        return None
+    generate_compile_commands()
+    uri = (REPO_ROOT / rel_path).resolve().as_uri()
+    root_uri = REPO_ROOT.resolve().as_uri()
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"processId": None, "rootUri": root_uri, "capabilities": {}}},
+        {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+        {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "c", "version": 1, "text": content}}},
+        {"jsonrpc": "2.0", "id": 2, "method": method, "params": {"textDocument": {"uri": uri}, "position": {"line": max(0, line_1 - 1), "character": max(0, col_1 - 1)}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None},
+        {"jsonrpc": "2.0", "method": "exit", "params": None},
+    ]
+    payload = b""
+    for msg in messages:
+        body = json.dumps(msg).encode("utf-8")
+        payload += f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body
+    try:
+        proc = subprocess.run(
+            [clangd_bin, f"--compile-commands-dir={BUILD_DIR}", "--log=error"],
+            input=payload,
+            capture_output=True,
+            timeout=10,
+        )
+        for obj in _parse_lsp_messages(proc.stdout):
+            if obj.get("id") == 2:
+                return obj.get("result")
+    except Exception:
+        return None
+    return None
+
+
+def _resolve_local_var_type(content: str, var_name: str) -> str | None:
+    m = re.search(rf"\b([a-zA-Z_][a-zA-Z0-9_]*_t)\s*\*?\s*\b{re.escape(var_name)}\b", content)
+    if m:
+        return m.group(1)
+    return None
+
+
+def _resolve_member_chain_structs(content: str, chain_expr: str, idx: dict[str, Any]) -> list[dict[str, Any]]:
+    parts = [re.sub(r"\[[^\]]*\]", "", p).strip() for p in re.split(r"(?:->|\.)", chain_expr) if p.strip()]
+    if not parts:
+        return []
+    root = parts[0]
+    structs_map = idx.get("structs", {})
+    var_type = _resolve_local_var_type(content, root)
+    cur_structs: list[dict[str, Any]] = []
+    if var_type and var_type in structs_map:
+        cur_structs = [structs_map[var_type]]
+    else:
+        needle = re.sub(r"^g_", "", root).lower()
+        for sname, sinfo in structs_map.items():
+            if needle and needle in sname.lower():
+                cur_structs.append(sinfo)
+
+    for fld_name in parts[1:]:
+        next_structs: list[dict[str, Any]] = []
+        for sinfo in cur_structs:
+            for fld in sinfo.get("fields", []):
+                if fld["name"] == fld_name:
+                    raw_t = re.sub(r"\[[^\]]*\]", "", fld["type"]).replace("*", "").strip()
+                    for tok in reversed(raw_t.split()):
+                        if tok in structs_map:
+                            next_structs.append(structs_map[tok])
+                            break
+        cur_structs = next_structs
+    return cur_structs
+
+
+def complete_document(
+    rel_path: str,
+    content: str | None = None,
+    line: int = 1,
+    col: int = 1,
+    prefix: str | None = None,
+) -> dict[str, Any]:
+    """Provide real clangd textDocument/completion or deterministic C11/ACSL/TLA+/POSIX/JANA fallback."""
+    target = resolve_repo_path(rel_path)
+    norm_rel = str(target.relative_to(REPO_ROOT)).replace("\\", "/")
+    if content is None:
+        content = target.read_text(encoding="utf-8", errors="replace")
+
+    auto_prefix, _, left_ctx = _extract_word_at(content, line, col)
+    eff_prefix = prefix if prefix is not None else auto_prefix
+    eff_low = eff_prefix.lower()
+    is_tla = norm_rel.endswith((".tla", ".cfg"))
+    in_acsl = (not is_tla) and _is_inside_acsl(content, line, col)
+
+    # Try real clangd completion first for C/H outside ACSL comments
+    if norm_rel.endswith((".c", ".h")) and not in_acsl and shutil.which("clangd"):
+        res = _query_clangd_lsp_action("textDocument/completion", norm_rel, content, line, col)
+        raw_items = res.get("items", []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+        if raw_items:
+            items = []
+            for it in raw_items[:50]:
+                lbl = str(it.get("label", "")).strip()
+                if eff_low and not lbl.lower().startswith(eff_low):
+                    continue
+                items.append(
+                    {
+                        "label": lbl,
+                        "kind": str(it.get("kind", "Symbol")),
+                        "detail": str(it.get("detail", "")),
+                        "insertText": str(it.get("insertText") or lbl),
+                        "documentation": str(it.get("documentation", "")),
+                    }
+                )
+            if items:
+                return {"file": norm_rel, "provider": "clangd-lsp", "prefix": eff_prefix, "items": items[:50]}
+
+    idx = build_project_symbol_index()
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add_item(label: str, kind: str, detail: str, doc: str = "", insert_text: str | None = None) -> None:
+        if label in seen:
+            return
+        if eff_low and not label.lower().startswith(eff_low) and eff_low not in label.lower():
+            return
+        seen.add(label)
+        items.append(
+            {
+                "label": label,
+                "kind": kind,
+                "detail": detail,
+                "insertText": insert_text or label,
+                "documentation": doc,
+            }
+        )
+
+    # Struct member access (e.g. "hm->", "st.", "g_mc_sched.core_states[0].", "hm->trace.")
+    m_mem = re.search(
+        r"([a-zA-Z_][a-zA-Z0-9_]*(?:\s*(?:\[[^\]]*\]|\.\s*[a-zA-Z_][a-zA-Z0-9_]*|->\s*[a-zA-Z_][a-zA-Z0-9_]*))*)\s*(?:->|\.)\s*([a-zA-Z0-9_]*)$",
+        left_ctx,
+    )
+    if m_mem and not is_tla:
+        chain_expr = m_mem.group(1)
+        mem_prefix = m_mem.group(2).lower()
+        candidate_structs = _resolve_member_chain_structs(content, chain_expr, idx)
+        for sinfo in candidate_structs:
+            for fld in sinfo.get("fields", []):
+                if mem_prefix and not fld["name"].lower().startswith(mem_prefix):
+                    continue
+                if fld["name"] in seen:
+                    continue
+                seen.add(fld["name"])
+                items.append(
+                    {
+                        "label": fld["name"],
+                        "kind": "Field",
+                        "detail": f"{sinfo['name']}.{fld['name']} : {fld['type']}",
+                        "insertText": fld["name"],
+                        "documentation": f"Struct member in {sinfo['file']}:{sinfo['line']}",
+                    }
+                )
+        return {"file": norm_rel, "provider": "fallback-c11-sdd", "prefix": m_mem.group(2), "context": "member", "items": items[:50]}
+
+    if is_tla:
+        for kw, kind, detail in TLAPLUS_COMPLETIONS:
+            add_item(kw, kind, detail)
+        for m in re.finditer(r"^([A-Za-z][A-Za-z0-9_]*)\s*==", content, re.MULTILINE):
+            add_item(m.group(1), "Operator", f"Local TLA+ definition in {norm_rel}")
+    elif in_acsl:
+        for kw, kind, detail in ACSL_COMPLETIONS:
+            add_item(kw, kind, detail)
+        for pname, pinfo in idx["predicates"].items():
+            add_item(pname, "Predicate", f"{pinfo['file']}:{pinfo['line']}")
+    else:
+        # Local file functions
+        for m in re.finditer(r"\b(jana_[a-zA-Z0-9_]+)\s*\(", content):
+            fn = m.group(1)
+            finfo = idx["functions"].get(fn)
+            add_item(fn, "Function", finfo["signature"] if finfo else f"Local function in {norm_rel}")
+        # Project functions
+        for fname, finfo in idx["functions"].items():
+            add_item(fname, "Function", finfo["signature"], f"{finfo['file']}:{finfo['line']}")
+        # Project structs / types
+        for sname, sinfo in idx["structs"].items():
+            add_item(sname, "Struct", f"struct ({len(sinfo['fields'])} fields)", f"{sinfo['file']}:{sinfo['line']}")
+        # POSIX PSE51/PSE52
+        for pname, pkind, pdetail in POSIX_PSE51_PSE52_ITEMS:
+            add_item(pname, pkind, pdetail, "POSIX.1-2017 / IEEE 1003.13 PSE51-PSE52")
+        # Project macros
+        for mname, minfo in idx["macros"].items():
+            add_item(mname, "Macro", f"#define {mname} {minfo['value']}", f"{minfo['file']}:{minfo['line']}")
+        # C11 keywords & fixed-width types
+        for kw, kind, detail in C11_KEYWORDS_TYPES:
+            add_item(kw, kind, detail)
+
+    # Sort exact prefix matches first
+    items.sort(key=lambda it: (0 if it["label"].lower().startswith(eff_low) else 1, len(it["label"]), it["label"]))
+    return {
+        "file": norm_rel,
+        "provider": "fallback-c11-sdd",
+        "prefix": eff_prefix,
+        "context": "tla+" if is_tla else ("acsl" if in_acsl else "c11"),
+        "items": items[:50],
+    }
+
+
+def hover_document(rel_path: str, content: str | None = None, line: int = 1, col: int = 1) -> dict[str, Any]:
+    target = resolve_repo_path(rel_path)
+    norm_rel = str(target.relative_to(REPO_ROOT)).replace("\\", "/")
+    if content is None:
+        content = target.read_text(encoding="utf-8", errors="replace")
+
+    _, word, _ = _extract_word_at(content, line, col)
+    if not word:
+        return {"found": False, "symbol": "", "provider": "fallback-c11-sdd"}
+
+    if norm_rel.endswith((".c", ".h")) and shutil.which("clangd"):
+        res = _query_clangd_lsp_action("textDocument/hover", norm_rel, content, line, col)
+        if isinstance(res, dict) and res.get("contents"):
+            c_val = res["contents"]
+            txt = c_val.get("value", str(c_val)) if isinstance(c_val, dict) else str(c_val)
+            return {"found": True, "symbol": word, "provider": "clangd-lsp", "detail": txt, "file": norm_rel, "line": line}
+
+    idx = build_project_symbol_index()
+    if word in idx["functions"]:
+        fn = idx["functions"][word]
+        return {
+            "found": True,
+            "symbol": word,
+            "kind": "Function",
+            "detail": fn["signature"],
+            "documentation": f"Defined at {fn['file']}:{fn['line']} | Reqs: {', '.join(fn.get('reqs', []))}",
+            "file": fn["file"],
+            "line": fn["line"],
+            "provider": "fallback-c11-sdd",
+        }
+    if word in idx["structs"]:
+        st = idx["structs"][word]
+        flds = ", ".join(f"{f['type']} {f['name']}" for f in st["fields"][:8])
+        return {
+            "found": True,
+            "symbol": word,
+            "kind": "Struct",
+            "detail": f"typedef struct {{ {flds} }} {word}",
+            "documentation": f"Declared at {st['file']}:{st['line']}",
+            "file": st["file"],
+            "line": st["line"],
+            "provider": "fallback-c11-sdd",
+        }
+    if word in idx["macros"]:
+        mc = idx["macros"][word]
+        return {
+            "found": True,
+            "symbol": word,
+            "kind": "Macro",
+            "detail": f"#define {word} {mc['value']}",
+            "documentation": f"Defined at {mc['file']}:{mc['line']}",
+            "file": mc["file"],
+            "line": mc["line"],
+            "provider": "fallback-c11-sdd",
+        }
+    if word in idx["predicates"]:
+        pr = idx["predicates"][word]
+        return {
+            "found": True,
+            "symbol": word,
+            "kind": "ACSL Predicate",
+            "detail": f"ACSL predicate {word}",
+            "documentation": f"Specified at {pr['file']}:{pr['line']}",
+            "file": pr["file"],
+            "line": pr["line"],
+            "provider": "fallback-c11-sdd",
+        }
+    for pname, pkind, pdetail in POSIX_PSE51_PSE52_ITEMS + C11_KEYWORDS_TYPES + ACSL_COMPLETIONS + TLAPLUS_COMPLETIONS:
+        if pname == word:
+            return {"found": True, "symbol": word, "kind": pkind, "detail": pdetail, "documentation": "", "provider": "fallback-c11-sdd"}
+
+    return {"found": False, "symbol": word, "provider": "fallback-c11-sdd"}
+
+
+def goto_definition(rel_path: str, content: str | None = None, line: int = 1, col: int = 1) -> dict[str, Any]:
+    target = resolve_repo_path(rel_path)
+    norm_rel = str(target.relative_to(REPO_ROOT)).replace("\\", "/")
+    if content is None:
+        content = target.read_text(encoding="utf-8", errors="replace")
+
+    _, word, _ = _extract_word_at(content, line, col)
+    if not word:
+        return {"found": False, "symbol": "", "provider": "fallback-c11-sdd"}
+
+    if norm_rel.endswith((".c", ".h")) and shutil.which("clangd"):
+        res = _query_clangd_lsp_action("textDocument/definition", norm_rel, content, line, col)
+        locs = res if isinstance(res, list) else ([res] if isinstance(res, dict) else [])
+        for loc in locs:
+            uri = loc.get("uri") or loc.get("targetUri") or ""
+            rng = loc.get("range") or loc.get("targetSelectionRange") or {}
+            start = rng.get("start", {})
+            if uri.startswith("file://"):
+                from urllib.parse import unquote, urlparse
+
+                p = pathlib.Path(unquote(urlparse(uri).path))
+                try:
+                    t_rel = str(p.resolve().relative_to(REPO_ROOT.resolve())).replace("\\", "/")
+                    return {
+                        "found": True,
+                        "symbol": word,
+                        "target_file": t_rel,
+                        "target_line": int(start.get("line", 0)) + 1,
+                        "target_col": int(start.get("character", 0)) + 1,
+                        "provider": "clangd-lsp",
+                    }
+                except Exception:
+                    pass
+
+    idx = build_project_symbol_index()
+    for bucket in ("functions", "structs", "macros", "predicates"):
+        if word in idx[bucket]:
+            entry = idx[bucket][word]
+            return {
+                "found": True,
+                "symbol": word,
+                "target_file": entry["file"],
+                "target_line": int(entry["line"]),
+                "target_col": 1,
+                "provider": "fallback-c11-sdd",
+            }
+
+    # Check local file definitions
+    for pat in (
+        rf"^\s*(?:static\s+)?(?:inline\s+)?[a-zA-Z_][a-zA-Z0-9_\s\*]*\b{re.escape(word)}\s*\(",
+        rf"^\s*{re.escape(word)}\s*==",
+    ):
+        m = re.search(pat, content, re.MULTILINE)
+        if m:
+            return {
+                "found": True,
+                "symbol": word,
+                "target_file": norm_rel,
+                "target_line": content[: m.start()].count("\n") + 1,
+                "target_col": 1,
+                "provider": "fallback-c11-sdd",
+            }
+
+    return {"found": False, "symbol": word, "provider": "fallback-c11-sdd"}
+
+
+def save_document(rel_path: str, content: str, run_compiler: bool = False) -> dict[str, Any]:
+    """Safely save edited source inside REPO_ROOT, rejecting protected dirs & binary content."""
+    if not isinstance(content, str):
+        raise ValueError("Document content must be a UTF-8 string")
+    if "\x00" in content:
+        raise ValueError("Null bytes are rejected in source files")
+
+    target = resolve_repo_path(rel_path)
+    rel_obj = target.relative_to(REPO_ROOT.resolve())
+    norm_rel = str(rel_obj).replace("\\", "/")
+    if norm_rel in {"", "."} or target.is_dir():
+        raise ValueError(f"Saving to directory path is rejected: {rel_path}")
+    if any(part in SAFE_SAVE_REJECT_PARTS for part in rel_obj.parts) or any(norm_rel.startswith(pfx) for pfx in SAFE_SAVE_REJECT_PREFIXES):
+        raise ValueError(f"Saving to protected directory is rejected: {norm_rel}")
+    if target.suffix and target.suffix not in SAFE_SAVE_ALLOWED_EXTS:
+        raise ValueError(f"Unsupported file extension for IDE save: {target.suffix}")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    raw_bytes = content.encode("utf-8")
+    target.write_bytes(raw_bytes)
+    invalidate_symbol_index()
+
+    is_tcb = norm_rel.startswith(("kernel/", "posix/", "shell/", "drivers/", "arch/", "include/"))
+    analysis = analyze_document(norm_rel, content=content, run_compiler=run_compiler)
+    return {
+        "saved": True,
+        "path": norm_rel,
+        "bytes": len(raw_bytes),
+        "tcb_warning": "Modified Ring 0 / verified module: re-run Frama-C WP/EVA/CBMC gates." if is_tcb else None,
+        "analysis": analysis,
     }

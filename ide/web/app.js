@@ -47,8 +47,13 @@ function highlightCode(text, lang, focusLine) {
 
 let currentFile = "";
 let currentContent = "";
+let savedContent = "";
 let currentLang = "text";
 let currentAcrnModel = null;
+let acItems = [];
+let acIndex = 0;
+let acPrefixLen = 0;
+let currentDebugState = null;
 
 function switchTab(tabId) {
   document.querySelectorAll(".tab").forEach((b) => {
@@ -57,11 +62,31 @@ function switchTab(tabId) {
   document.querySelectorAll(".tab-pane").forEach((p) => {
     p.classList.toggle("active", p.id === "tab-" + tabId);
   });
+  if (tabId === "debug" && !currentDebugState) {
+    refreshDebugState();
+  }
 }
 
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
+
+function setDirty(dirty) {
+  document.getElementById("editor-dirty").style.display = dirty ? "inline-block" : "none";
+}
+
+function getCursorLineCol() {
+  const ed = document.getElementById("code-editor");
+  const pos = ed.selectionStart || 0;
+  const before = (ed.value || "").slice(0, pos);
+  const lines = before.split("\n");
+  return { line: lines.length, col: lines[lines.length - 1].length + 1, pos };
+}
+
+function updateCursorLabel() {
+  const { line, col } = getCursorLineCol();
+  document.getElementById("editor-cursor").textContent = `Ln ${line}, Col ${col}`;
+}
 
 async function loadProject() {
   const proj = await apiGet("/api/project");
@@ -100,7 +125,11 @@ async function openFile(relPath, focusLine = null) {
   const data = await apiGet("/api/file?path=" + encodeURIComponent(relPath));
   currentFile = data.path;
   currentContent = data.content || "";
+  savedContent = currentContent;
   currentLang = data.analysis.language || "text";
+  setDirty(false);
+  hideAutocomplete();
+  document.getElementById("editor-hover-box").style.display = "none";
   document.getElementById("editor-title").textContent = currentFile;
   document.getElementById("editor-lang").textContent = `${data.analysis.language} (${data.analysis.lsp_provider})`;
   document.getElementById("code-editor").value = currentContent;
@@ -130,8 +159,160 @@ function renderAnalysis(a) {
   }
 }
 
-document.getElementById("code-editor").addEventListener("input", (e) => {
+function hideAutocomplete() {
+  acItems = [];
+  document.getElementById("autocomplete-popup").style.display = "none";
+}
+
+function renderAutocomplete() {
+  const pop = document.getElementById("autocomplete-popup");
+  if (!acItems.length) {
+    pop.style.display = "none";
+    return;
+  }
+  pop.innerHTML = acItems
+    .slice(0, 20)
+    .map(
+      (it, idx) =>
+        `<div class="ac-item ${idx === acIndex ? "active" : ""}" data-ac-idx="${idx}">` +
+        `<span><span class="tag">${escapeHtml(it.kind)}</span> <span class="ac-label">${escapeHtml(it.label)}</span></span>` +
+        `<span class="ac-detail">${escapeHtml(it.detail || "")}</span></div>`
+    )
+    .join("");
+  pop.style.display = "block";
+}
+
+function applyAutocomplete(idx) {
+  const item = acItems[idx];
+  if (!item) return;
+  const ed = document.getElementById("code-editor");
+  const pos = ed.selectionStart || 0;
+  const start = Math.max(0, pos - acPrefixLen);
+  const ins = item.insertText || item.label;
+  ed.value = ed.value.slice(0, start) + ins + ed.value.slice(pos);
+  const newPos = start + ins.length;
+  ed.selectionStart = ed.selectionEnd = newPos;
+  currentContent = ed.value;
+  setDirty(currentContent !== savedContent);
+  hideAutocomplete();
+  ed.focus();
+}
+
+async function triggerAutocomplete() {
+  if (!currentFile) return;
+  const container = document.getElementById("code-container");
+  if (!container.classList.contains("editing")) {
+    container.classList.add("editing");
+    document.getElementById("btn-toggle-edit").textContent = "View Highlighted";
+  }
+  const { line, col } = getCursorLineCol();
+  const res = await apiPost("/api/lsp/complete", { path: currentFile, content: currentContent, line, col });
+  acItems = res.items || [];
+  acIndex = 0;
+  acPrefixLen = (res.prefix || "").length;
+  renderAutocomplete();
+}
+
+async function triggerHover() {
+  if (!currentFile) return;
+  const { line, col } = getCursorLineCol();
+  const res = await apiPost("/api/lsp/hover", { path: currentFile, content: currentContent, line, col });
+  const box = document.getElementById("editor-hover-box");
+  if (!res.found) {
+    box.style.display = "block";
+    box.textContent = `Hover (${res.provider}): no symbol at Ln ${line}, Col ${col}`;
+    return;
+  }
+  box.style.display = "block";
+  box.innerHTML =
+    `<strong>[${escapeHtml(res.kind || "Symbol")}] ${escapeHtml(res.symbol)}</strong>: ` +
+    `<code>${escapeHtml(res.detail || "")}</code> ` +
+    (res.documentation ? `— ${escapeHtml(res.documentation)}` : "");
+}
+
+async function triggerGotoDef() {
+  if (!currentFile) return;
+  const { line, col } = getCursorLineCol();
+  const res = await apiPost("/api/lsp/definition", { path: currentFile, content: currentContent, line, col });
+  const box = document.getElementById("editor-hover-box");
+  if (res.found && res.target_file) {
+    await openFile(res.target_file, res.target_line || 1);
+    box.style.display = "block";
+    box.textContent = `Jumped to ${res.symbol} -> ${res.target_file}:${res.target_line} (${res.provider})`;
+  } else {
+    box.style.display = "block";
+    box.textContent = `Definition not found for '${res.symbol || ""}'`;
+  }
+}
+
+async function saveCurrentFile() {
+  if (!currentFile) return;
+  const diagEl = document.getElementById("editor-diags");
+  try {
+    const res = await apiPost("/api/file/save", { path: currentFile, content: currentContent, run_compiler: false });
+    savedContent = currentContent;
+    setDirty(false);
+    renderAnalysis(res.analysis);
+    const note = res.tcb_warning ? ` | WARNING: ${res.tcb_warning}` : "";
+    diagEl.insertAdjacentHTML("afterbegin", `<div class="diag-item" style="color:#86efac">Saved ${escapeHtml(res.path)} (${res.bytes} B)${escapeHtml(note)}</div>`);
+  } catch (err) {
+    diagEl.insertAdjacentHTML("afterbegin", `<div class="diag-item diag-err">Save error: ${escapeHtml(err.message)}</div>`);
+  }
+}
+
+const codeEditor = document.getElementById("code-editor");
+codeEditor.addEventListener("input", (e) => {
   currentContent = e.target.value;
+  setDirty(currentContent !== savedContent);
+  updateCursorLabel();
+  const { pos } = getCursorLineCol();
+  const tail = currentContent.slice(Math.max(0, pos - 24), pos);
+  if (/(?:[A-Za-z_\\][A-Za-z0-9_]{1,}|(?:->|\.)[A-Za-z0-9_]*)$/.test(tail)) {
+    triggerAutocomplete().catch(() => {});
+  } else {
+    hideAutocomplete();
+  }
+});
+codeEditor.addEventListener("click", updateCursorLabel);
+codeEditor.addEventListener("keyup", updateCursorLabel);
+codeEditor.addEventListener("keydown", (e) => {
+  const popOpen = document.getElementById("autocomplete-popup").style.display === "block";
+  if (e.ctrlKey && e.code === "Space") {
+    e.preventDefault();
+    triggerAutocomplete().catch(() => {});
+    return;
+  }
+  if (e.ctrlKey && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    saveCurrentFile();
+    return;
+  }
+  if (e.key === "F12") {
+    e.preventDefault();
+    triggerGotoDef().catch(() => {});
+    return;
+  }
+  if (popOpen) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      acIndex = Math.min(Math.min(acItems.length, 20) - 1, acIndex + 1);
+      renderAutocomplete();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      acIndex = Math.max(0, acIndex - 1);
+      renderAutocomplete();
+    } else if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      applyAutocomplete(acIndex);
+    } else if (e.key === "Escape") {
+      hideAutocomplete();
+    }
+  }
+});
+
+document.getElementById("autocomplete-popup").addEventListener("click", (e) => {
+  const row = e.target.closest("[data-ac-idx]");
+  if (row) applyAutocomplete(Number(row.dataset.acIdx));
 });
 
 document.getElementById("btn-toggle-edit").onclick = () => {
@@ -139,9 +320,16 @@ document.getElementById("btn-toggle-edit").onclick = () => {
   const isEditing = container.classList.toggle("editing");
   document.getElementById("btn-toggle-edit").textContent = isEditing ? "View Highlighted" : "Edit Source";
   if (!isEditing) {
+    hideAutocomplete();
     document.getElementById("code-highlight").innerHTML = highlightCode(currentContent, currentLang, null);
+  } else {
+    codeEditor.focus();
   }
 };
+document.getElementById("btn-complete").onclick = () => triggerAutocomplete().catch(() => {});
+document.getElementById("btn-hover").onclick = () => triggerHover().catch(() => {});
+document.getElementById("btn-goto-def").onclick = () => triggerGotoDef().catch(() => {});
+document.getElementById("btn-save-file").onclick = () => saveCurrentFile();
 
 document.getElementById("editor-diags").addEventListener("click", (e) => {
   const item = e.target.closest("[data-line]");
@@ -351,6 +539,54 @@ function renderTimeline(val) {
     .join("");
 }
 
+function renderHealthMonitor(hm) {
+  const stMsg = document.getElementById("hm-status-msg");
+  if (stMsg) {
+    if (hm.ok === false) {
+      stMsg.style.display = "block";
+      stMsg.className = "status-banner status-err";
+      stMsg.textContent = `HM operation returned status ${hm.status_code}: ${hm.status_message || "denied"}`;
+    } else {
+      stMsg.style.display = "none";
+    }
+  }
+  const hb = hm.heartbeat || {};
+  const hbBadge = document.getElementById("hm-hb-badge");
+  hbBadge.textContent = `HB: ${hb.state || "ONLINE"} (seq=${hb.last_seq || 0}, missed=${hb.missed_ticks || 0}/${hb.timeout_ticks || 0}) | safe_mode=${hm.safe_mode}`;
+  hbBadge.className = "tag " + (hb.state === "ONLINE" ? "pub" : "cert");
+
+  const partsEl = document.getElementById("hm-parts-view");
+  partsEl.innerHTML = (hm.parts || [])
+    .map((p) => {
+      const recBtn = p.state === "RESTARTING" || p.state === "STOPPED"
+        ? `<button class="btn-xs" data-hm-recover="${p.partition_id}">Recover</button>`
+        : "";
+      return `<div class="diag-item" style="display:flex;justify-content:space-between;align-items:center">` +
+        `<span>P${p.partition_id}: <strong>${escapeHtml(p.state)}</strong> | faults=${p.fault_count} | restarts=${p.restart_count} | last_rip=${escapeHtml(p.last_rip)}</span>` +
+        `${recBtn}</div>`;
+    })
+    .join("");
+
+  const presetSel = document.getElementById("hm-rip-preset");
+  if (presetSel && (hm.elf_symbols || []).length && presetSel.options.length === 0) {
+    presetSel.innerHTML = (hm.elf_symbols || [])
+      .map((s) => `<option value="${escapeHtml(s.addr)}">${escapeHtml(s.symbol)} (${escapeHtml(s.addr)})</option>`)
+      .join("");
+  }
+
+  const traceEl = document.getElementById("hm-view");
+  traceEl.innerHTML = (hm.trace || [])
+    .map((e) => {
+      const dec = e.rip_decoded || {};
+      const loc = dec.file ? `${dec.file}:${dec.line}` : "";
+      const sym = dec.symbol ? `${dec.symbol}+0x${(dec.offset || 0).toString(16)}` : e.rip;
+      return `<div class="diag-item" data-file="${escapeHtml(dec.file || "")}" data-line="${dec.line || 1}">` +
+        `[seq=${e.seq} t=${e.tick}] P${e.partition_id} <strong>${escapeHtml(e.fault_class)}</strong> -&gt; ${escapeHtml(e.action)} ` +
+        `| RIP=${escapeHtml(e.rip)} (${escapeHtml(sym)}${loc ? " @ " + escapeHtml(loc) : ""})</div>`;
+    })
+    .join("") || '<div class="diag-item">No faults recorded yet in kernel/hm.c trace ring.</div>';
+}
+
 async function loadTspAndViews() {
   const tsp = await apiGet("/api/tsp/default");
   document.getElementById("tsp-json").value = JSON.stringify(tsp.config, null, 2);
@@ -366,13 +602,43 @@ async function loadTspAndViews() {
     mm.static_slots.map((s) => `<div class="diag-item">Slot ${s.slot_id}: ${s.phys_base}..${s.phys_end} (1 MiB)</div>`).join("");
 
   const hm = await apiGet("/api/hm");
-  document.getElementById("hm-view").innerHTML = hm.sample_trace
-    .map((e) => `<div class="diag-item">[seq=${e.seq} t=${e.tick}] P${e.partition_id} ${e.fault_class} -&gt; ${e.action} (${e.containment})</div>`)
-    .join("");
+  renderHealthMonitor(hm);
 
   const dbg = await apiGet("/api/debug/status");
   document.getElementById("debug-out").textContent = JSON.stringify(dbg, null, 2);
 }
+
+document.getElementById("hm-parts-view").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-hm-recover]");
+  if (!btn) return;
+  const hm = await apiPost("/api/hm/recover", { part_id: Number(btn.dataset.hmRecover) });
+  renderHealthMonitor(hm);
+});
+
+document.getElementById("hm-view").addEventListener("click", (e) => {
+  const item = e.target.closest("[data-file]");
+  if (item && item.dataset.file) {
+    switchTab("sdd");
+    openFile(item.dataset.file, Number(item.dataset.line || 1));
+  }
+});
+
+document.getElementById("btn-hm-refresh").onclick = async () => renderHealthMonitor(await apiGet("/api/hm"));
+document.getElementById("btn-hm-reset").onclick = async () => renderHealthMonitor(await apiPost("/api/hm/reset", {}));
+document.getElementById("btn-hm-inject").onclick = async () => {
+  const customRip = document.getElementById("hm-rip-custom").value.trim();
+  const presetRip = document.getElementById("hm-rip-preset").value || "0x0";
+  const hm = await apiPost("/api/hm/fault", {
+    part_id: Number(document.getElementById("hm-fault-part").value),
+    fault_class: document.getElementById("hm-fault-class").value,
+    rip: customRip || presetRip,
+    err_code: "0x2",
+  });
+  renderHealthMonitor(hm);
+};
+document.getElementById("btn-hm-hb-feed").onclick = async () => renderHealthMonitor(await apiPost("/api/hm/heartbeat", { action: "feed" }));
+document.getElementById("btn-hm-hb-tick").onclick = async () => renderHealthMonitor(await apiPost("/api/hm/heartbeat", { action: "tick", linux_part_id: 1 }));
+document.getElementById("btn-open-live-dbg").onclick = () => switchTab("debug");
 
 document.getElementById("btn-tsp-validate").onclick = async () => {
   const st = document.getElementById("tsp-status");
@@ -440,6 +706,325 @@ document.getElementById("btn-run-ipc").onclick = async () => {
   const msg = document.getElementById("ipc-msg-input").value;
   const res = await apiPost("/api/ipc/exchange", { message: msg });
   document.getElementById("ipc-out").textContent = JSON.stringify(res, null, 2);
+};
+
+/* ---------- TAB 6: LIVE DEBUGGER, VARIABLE/ARRAY INSPECTOR & MEMORY DUMP ---------- */
+
+function formatMemoryDump(memObj) {
+  if (!memObj || !memObj.rows) return "No memory data";
+  return memObj.rows
+    .map((r) => {
+      const b = r.bytes || [];
+      const hexLeft = b.slice(0, 8).map((x) => x.toString(16).padStart(2, "0")).join(" ");
+      const hexRight = b.slice(8, 16).map((x) => x.toString(16).padStart(2, "0")).join(" ");
+      const pad = (hexLeft + "  " + hexRight).padEnd(49, " ");
+      return `${r.addr}  ${pad} |${r.ascii}|`;
+    })
+    .join("\n");
+}
+
+function fmtCompactNum(v) {
+  const av = Math.abs(v);
+  if (av >= 1e12) return v.toExponential(1);
+  if (av >= 1e6) return (v / 1e6).toFixed(1) + "M";
+  if (av >= 1e4) return (v / 1e3).toFixed(1) + "k";
+  return String(v);
+}
+
+function renderArraySvg(arr) {
+  const box = document.getElementById("dbg-array-svg");
+  const elems = arr.elements || [];
+  if (!elems.length) {
+    box.innerHTML = "";
+    return;
+  }
+  const vals = elems.map((el) => Number(el.numeric || 0));
+  const rawMin = Math.min(...vals);
+  const rawMax = Math.max(...vals);
+  let minVal = Math.min(0, rawMin);
+  let maxVal = Math.max(1, rawMax);
+  if (rawMin > 0 && rawMax > rawMin && (rawMax - rawMin) < rawMax * 0.25) {
+    minVal = rawMin - Math.max(1, (rawMax - rawMin) * 0.15);
+    maxVal = rawMax;
+  }
+  const span = maxVal - minVal || 1;
+  const maxLbl = fmtCompactNum(Math.round(maxVal));
+  const minLbl = fmtCompactNum(Math.round(minVal));
+  const padL = Math.max(40, Math.max(maxLbl.length, minLbl.length) * 7 + 8);
+  const w = 520;
+  const h = 110;
+  const padB = 18;
+  const chartW = w - padL - 10;
+  const chartH = h - padB - 10;
+  const barW = Math.max(6, Math.floor(chartW / vals.length) - 4);
+  const bars = vals
+    .map((v, i) => {
+      const x = padL + i * (chartW / vals.length) + 2;
+      const barH = Math.max(2, ((v - minVal) / span) * chartH);
+      const y = 10 + (chartH - barH);
+      const col = v < 0 ? "#fb7185" : "#38bdf8";
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${barH.toFixed(1)}" fill="${col}" rx="2">` +
+        `<title>[${i}] = ${v}</title></rect>` +
+        `<text x="${(x + barW / 2).toFixed(1)}" y="${h - 4}" fill="#94a3b8" font-size="9" text-anchor="middle">${i}</text>`;
+    })
+    .join("");
+  box.innerHTML =
+    `<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">` +
+    `<line x1="${padL}" y1="10" x2="${padL}" y2="${10 + chartH}" stroke="#334155" />` +
+    `<line x1="${padL}" y1="${10 + chartH}" x2="${w - 8}" y2="${10 + chartH}" stroke="#334155" />` +
+    `<text x="2" y="16" fill="#94a3b8" font-size="9">${escapeHtml(maxLbl)}</text>` +
+    `<text x="2" y="${10 + chartH}" fill="#94a3b8" font-size="9">${escapeHtml(minLbl)}</text>` +
+    bars +
+    `</svg>`;
+}
+
+function renderSelectedArray() {
+  if (!currentDebugState || !(currentDebugState.arrays || []).length) return;
+  const sel = document.getElementById("dbg-array-select");
+  const idx = Math.max(0, Number(sel.value || 0));
+  const arr = currentDebugState.arrays[idx] || currentDebugState.arrays[0];
+  document.getElementById("dbg-array-meta").textContent =
+    `${arr.name} | C type: ${arr.c_type} | sizeof=${arr.size_bytes}B (elem=${arr.elem_size}B x ${arr.length}) | base=${arr.base_addr}`;
+
+  renderArraySvg(arr);
+
+  const thead = document.getElementById("dbg-array-thead");
+  const tbody = document.getElementById("dbg-array-tbody");
+  if (!arr.is_struct_array) {
+    thead.innerHTML = "<tr><th>[i]</th><th>Element Addr</th><th>Type</th><th>Dec / Hex</th><th>Inline Edit</th></tr>";
+    tbody.innerHTML = (arr.elements || [])
+      .map((el) => {
+        const editCell = arr.mutable
+          ? `<input class="dbg-edit-inp" data-arr-inp="${escapeHtml(el.expr)}" value="${escapeHtml(el.value_dec)}" /> ` +
+            `<button class="btn-xs" data-write-expr="${escapeHtml(el.expr)}">Set</button>`
+          : '<span class="tag">RO</span>';
+        return `<tr><td>[${el.index}]</td><td>${escapeHtml(el.addr)}</td><td>${escapeHtml(arr.elem_type)}</td>` +
+          `<td>${escapeHtml(el.value_dec)} <span style="color:#94a3b8">(${escapeHtml(el.value_hex)})</span></td><td>${editCell}</td></tr>`;
+      })
+      .join("");
+  } else {
+    thead.innerHTML = "<tr><th>[i]</th><th>Element Addr</th><th>Fields (Name : Type = Value &amp; Inline Edit)</th></tr>";
+    tbody.innerHTML = (arr.elements || [])
+      .map((el) => {
+        const flds = (el.fields || [])
+          .map((f) => {
+            const ed = f.mutable
+              ? `<input class="dbg-edit-inp" data-arr-inp="${escapeHtml(f.expr)}" value="${escapeHtml(f.value_dec)}" />` +
+                `<button class="btn-xs" data-write-expr="${escapeHtml(f.expr)}">Set</button>`
+              : `<span>${escapeHtml(f.value_dec)} (${escapeHtml(f.value_hex)})</span>`;
+            return `<div style="margin-bottom:2px"><strong>.${escapeHtml(f.field)}</strong> <span style="color:#94a3b8">(${escapeHtml(f.c_type)}, ${f.size_bytes}B @ ${escapeHtml(f.addr)})</span> = ${ed}</div>`;
+          })
+          .join("");
+        return `<tr><td>[${el.index}]</td><td>${escapeHtml(el.addr)}</td><td>${flds}</td></tr>`;
+      })
+      .join("");
+  }
+}
+
+function renderVariablesTable() {
+  if (!currentDebugState) return;
+  const q = (document.getElementById("dbg-var-filter").value || "").trim().toLowerCase();
+  const tbody = document.getElementById("dbg-var-tbody");
+  tbody.innerHTML = (currentDebugState.variables || [])
+    .filter((v) => !q || v.name.toLowerCase().includes(q) || v.c_type.toLowerCase().includes(q))
+    .map((v) => {
+      const editHtml = v.mutable
+        ? `<input class="dbg-edit-inp" data-var-inp="${escapeHtml(v.name)}" value="${escapeHtml(v.value_dec)}" /> ` +
+          `<button class="btn-xs" data-write-expr="${escapeHtml(v.name)}">Write</button>`
+        : '<span class="tag">RO / struct</span>';
+      return `<tr>` +
+        `<td>${escapeHtml(v.name)}</td>` +
+        `<td><span style="color:#c084fc">${escapeHtml(v.c_type)}</span></td>` +
+        `<td>${v.size_bytes} B</td>` +
+        `<td>${escapeHtml(v.addr)}</td>` +
+        `<td>${escapeHtml(v.value_dec)}<br/><span style="color:#94a3b8">${escapeHtml(v.value_hex)}</span></td>` +
+        `<td>${editHtml}</td>` +
+        `</tr>`;
+    })
+    .join("");
+}
+
+function renderDebugState(st) {
+  currentDebugState = st;
+  const badge = document.getElementById("dbg-session-badge");
+  badge.textContent = st.session_state || "PAUSED";
+  badge.className = "tag " + (st.session_state === "STOPPED" ? "cert" : "pub");
+  document.getElementById("dbg-tick-badge").textContent =
+    `tick=${st.tick} | phase=${st.phase} | core=${st.active_core} | part=${st.active_partition}`;
+  document.getElementById("dbg-status-banner").textContent =
+    `Backend: ${st.backend} | RIP=${(st.registers || {}).rip || ""} (${(st.rip_symbol || {}).symbol || ""}) | gdb=${st.gdb_available} | addr2line=${st.addr2line_available}`;
+
+  document.getElementById("dbg-bp-list").innerHTML = (st.breakpoints || [])
+    .map(
+      (bp) =>
+        `<div class="diag-item" style="display:flex;justify-content:space-between;align-items:center">` +
+        `<span>#${bp.id} ${escapeHtml(bp.location)} (hits=${bp.hit_count}, ${bp.enabled ? "ON" : "OFF"})</span>` +
+        `<span><button class="btn-xs" data-bp-toggle="${bp.id}">Toggle</button> <button class="btn-xs" data-bp-del="${bp.id}">Del</button></span></div>`
+    )
+    .join("") || '<div class="diag-item">No breakpoints set.</div>';
+
+  document.getElementById("dbg-callstack").innerHTML = (st.call_stack || [])
+    .map(
+      (f) =>
+        `<div class="diag-item" data-file="${escapeHtml(f.file || "")}" data-line="${f.line || 1}">` +
+        `#${f.level} ${escapeHtml(f.func)}() @ ${escapeHtml(f.file)}:${f.line} (${escapeHtml(f.addr)})</div>`
+    )
+    .join("");
+
+  const regs = st.registers || {};
+  document.getElementById("dbg-registers").innerHTML = Object.keys(regs)
+    .map((k) => `<div class="diag-item">${escapeHtml(k.toUpperCase())}: ${escapeHtml(regs[k])}</div>`)
+    .join("");
+
+  renderVariablesTable();
+
+  const sel = document.getElementById("dbg-array-select");
+  const prevIdx = sel.value || "0";
+  sel.innerHTML = (st.arrays || [])
+    .map((a, idx) => `<option value="${idx}">${escapeHtml(a.name)} [${escapeHtml(a.c_type)}, ${a.size_bytes}B]</option>`)
+    .join("");
+  if (Number(prevIdx) < (st.arrays || []).length) sel.value = prevIdx;
+  renderSelectedArray();
+
+  if (st.memory) {
+    document.getElementById("dbg-mem-dump").textContent = formatMemoryDump(st.memory);
+  }
+}
+
+function getDebugParams() {
+  return {
+    backend: document.getElementById("dbg-backend-sel").value || "native-rtos",
+    mem_target: document.getElementById("dbg-mem-target").value.trim() || "g_telemetry_samples",
+    mem_len: Number(document.getElementById("dbg-mem-len").value || 64),
+  };
+}
+
+async function refreshDebugState() {
+  const { backend, mem_target, mem_len } = getDebugParams();
+  document.getElementById("dbg-gdb-bar").style.display = backend === "gdb-mi2" ? "flex" : "none";
+  const st = await apiGet(`/api/debug/state?backend=${encodeURIComponent(backend)}&mem_target=${encodeURIComponent(mem_target)}&mem_len=${mem_len}`);
+  if (backend === "gdb-mi2" && !st.session_active) {
+    document.getElementById("dbg-status-banner").textContent = st.message || JSON.stringify(st);
+    document.getElementById("dbg-session-badge").textContent = st.session_state || "DISCONNECTED";
+    return;
+  }
+  renderDebugState(st);
+}
+
+async function handleLiveWrite(expr, valueStr) {
+  const banner = document.getElementById("dbg-write-status");
+  const { backend } = getDebugParams();
+  banner.style.display = "block";
+  try {
+    const res = await apiPost("/api/debug/write", { expr, value: valueStr, backend });
+    if (!res.ok) {
+      banner.className = "status-banner mt-sm status-err";
+      banner.textContent = `Write rejected: ${res.error}`;
+      return;
+    }
+    banner.className = "status-banner mt-sm status-ok";
+    banner.textContent =
+      `Confirmed live write to ${res.expr} (${res.c_type}, ${res.size_bytes}B @ ${res.addr}): ` +
+      `${res.old_value_dec} -> ${res.new_value_dec} (${res.new_value_hex}) [readback=${res.verified_readback}]`;
+    await refreshDebugState();
+    if (res.memory_dump) {
+      document.getElementById("dbg-mem-dump").textContent = formatMemoryDump(res.memory_dump);
+    }
+  } catch (err) {
+    banner.className = "status-banner mt-sm status-err";
+    banner.textContent = `Write error: ${err.message}`;
+  }
+}
+
+document.getElementById("dbg-gdb-connect").onclick = async () => {
+  const banner = document.getElementById("dbg-status-banner");
+  try {
+    const res = await apiPost("/api/debug/start", {
+      backend: "gdb-mi2",
+      elf_path: document.getElementById("dbg-gdb-elf").value.trim() || "build/jana-rtos.elf",
+      remote: document.getElementById("dbg-gdb-remote").value.trim(),
+    });
+    if (!res.ok) {
+      banner.textContent = `GDB/MI error: ${res.error || "connection failed"}`;
+      return;
+    }
+    renderDebugState(res);
+  } catch (err) {
+    banner.textContent = `GDB/MI error: ${err.message}`;
+  }
+};
+
+document.getElementById("dbg-btn-step").onclick = async () => {
+  const { backend, mem_target, mem_len } = getDebugParams();
+  renderDebugState(await apiPost("/api/debug/control", { action: "step", backend, mem_target, mem_len }));
+};
+document.getElementById("dbg-btn-continue").onclick = async () => {
+  const { backend, mem_target, mem_len } = getDebugParams();
+  renderDebugState(await apiPost("/api/debug/control", { action: "continue", backend, mem_target, mem_len }));
+};
+document.getElementById("dbg-btn-reset").onclick = async () => {
+  const { backend, mem_target, mem_len } = getDebugParams();
+  renderDebugState(await apiPost("/api/debug/control", { action: "reset", backend, mem_target, mem_len }));
+};
+document.getElementById("dbg-btn-stop").onclick = async () => {
+  const { backend, mem_target, mem_len } = getDebugParams();
+  renderDebugState(await apiPost("/api/debug/control", { action: "stop", backend, mem_target, mem_len }));
+};
+document.getElementById("dbg-btn-refresh").onclick = () => refreshDebugState();
+document.getElementById("dbg-backend-sel").onchange = () => refreshDebugState();
+document.getElementById("dbg-var-filter").oninput = () => renderVariablesTable();
+document.getElementById("dbg-array-select").onchange = () => renderSelectedArray();
+
+document.getElementById("dbg-bp-add").onclick = async () => {
+  const { backend } = getDebugParams();
+  await apiPost("/api/debug/breakpoint", { action: "add", location: document.getElementById("dbg-bp-input").value, backend });
+  await refreshDebugState();
+};
+document.getElementById("dbg-bp-clear").onclick = async () => {
+  const { backend } = getDebugParams();
+  await apiPost("/api/debug/breakpoint", { action: "clear", backend });
+  await refreshDebugState();
+};
+document.getElementById("dbg-bp-list").addEventListener("click", async (e) => {
+  const tog = e.target.closest("[data-bp-toggle]");
+  const del = e.target.closest("[data-bp-del]");
+  const { backend } = getDebugParams();
+  if (tog) {
+    await apiPost("/api/debug/breakpoint", { action: "toggle", id: Number(tog.dataset.bpToggle), backend });
+    await refreshDebugState();
+  } else if (del) {
+    await apiPost("/api/debug/breakpoint", { action: "remove", id: Number(del.dataset.bpDel), backend });
+    await refreshDebugState();
+  }
+});
+document.getElementById("dbg-callstack").addEventListener("click", (e) => {
+  const item = e.target.closest("[data-file]");
+  if (item && item.dataset.file) {
+    switchTab("sdd");
+    openFile(item.dataset.file, Number(item.dataset.line || 1));
+  }
+});
+
+document.getElementById("dbg-var-tbody").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-write-expr]");
+  if (!btn) return;
+  const expr = btn.dataset.writeExpr;
+  const inp = document.querySelector(`[data-var-inp="${CSS.escape(expr)}"]`);
+  if (inp) handleLiveWrite(expr, inp.value);
+});
+
+document.getElementById("dbg-array-tbody").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-write-expr]");
+  if (!btn) return;
+  const expr = btn.dataset.writeExpr;
+  const inp = document.querySelector(`[data-arr-inp="${CSS.escape(expr)}"]`);
+  if (inp) handleLiveWrite(expr, inp.value);
+});
+
+document.getElementById("dbg-btn-mem").onclick = async () => {
+  const { backend, mem_target, mem_len } = getDebugParams();
+  const res = await apiGet(`/api/debug/memory?target=${encodeURIComponent(mem_target)}&length=${mem_len}&backend=${encodeURIComponent(backend)}`);
+  document.getElementById("dbg-mem-dump").textContent = res.ok ? formatMemoryDump(res.memory) : `Error: ${res.error}`;
 };
 
 loadProject();

@@ -8,7 +8,7 @@
 - **Zero Alocação Dinâmica (Todas as Fases):** Proibição absoluta de *heap*, `malloc`/`free`/`alloca` ou VLAs em boot ou runtime — toda a memória é estaticamente dimensionada e pré-alocada.
 - **Isolamento Extremo entre Aplicações:** Espaços de endereçamento PML4 disjuntos (`NX`/`SMEP`/`SMAP`), zero memória compartilhada implícita por padrão, IPC exclusivamente via canais estáticos por capacidades, sanitização de contexto/TLB na troca de partição e isolamento de cache via Intel CAT + alinhamento de 64 bytes.
 - **Shell de Manutenção e Diagnóstico em Ring 3:** Partição de manutenção isolada (M2+) para debug fino determinístico e gestão `install`/`uninstall` de aplicações em **slots estáticos pré-alocados** (sem *heap*) sob modo `MAINTENANCE`, com sanitização integral de RAM e PML4 na desinstalação.
-- **IDE Completa de Desenvolvimento (JANA Studio — M6):** Ambiente integrado na *Service VM* Linux/host (`HLR-IDE-001`..`004`) reunindo editor SDD/C11/ACSL/TLA+, painel de provas formais (`wp_tool.py`, EVA, CBMC, TLC, MISRA, MC/DC, rastreabilidade), visualizador gráfico de *Major Frames* TSP/Multicore, terminal do Shell Ring 3, deploy via IVSHMEM em slots estáticos e depuração QEMU/GDB/ACRN.
+- **IDE Completa de Desenvolvimento (JANA Studio — M6):** Ambiente integrado na *Service VM* Linux/host (`HLR-IDE-001`..`004`) reunindo editor SDD/C11/ACSL/TLA+ com autocomplete (`clangd`/fallback), *hover*, *go-to-definition* e save seguro, painel de provas formais (`wp_tool.py`, EVA, CBMC, TLC, MISRA, MC/DC, rastreabilidade), visualizador gráfico de *Major Frames* TSP/Multicore, Health Monitor ao vivo (`kernel/hm.c` + decodificação simbólica de `RIP` via `addr2line`/`nm`), depurador interativo ao vivo (GDB/MI v2 + motor nativo C11 com inspeção de variáveis/tipo/`sizeof`/endereço, edição ao vivo, visualização/gráfico SVG de arrays e dump hex+ASCII), terminal do Shell Ring 3 e deploy via IVSHMEM em slots estáticos.
 
 O sistema foi projetado para operar como **Pre-launched Real-Time VM** no **ACRN Hypervisor (Hybrid Scenario)** em conjunto com uma **Service VM Linux Workstation**, comunicando-se via **IVSHMEM (`hv-land`)** e **vUART**.
 
@@ -48,7 +48,7 @@ jana-rtos/
 ├── shell/                          # Partição isolada de Shell de Manutenção Ring 3 formalmente verificada (jana_shell.c)
 ├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH, LAPIC MMIO), GDT/TSS64 graváveis por núcleo, IDT + syscall int 0x80 & transição Ring 3 iretq (isr.S/idt.c), HAL WP/NXE/SMEP/SMAP/HLT e SMP LAPIC
 ├── drivers/                        # Drivers vUART, PCI IVSHMEM e partições isoladas Ring 3 VT-d (ring3_eth.c, ring3_vtd_io.c, ring3_nvme.c)
-├── ide/                            # JANA Studio (M6): IDE Python stdlib + UI offline HTML/JS + bridges nativas Shell Ring 3 & /dev/uioX (zero TCB Ring 0)
+├── ide/                            # JANA Studio (M6): IDE Python stdlib + UI offline HTML/JS + bridges nativas Shell Ring 3, /dev/uioX & motor de debug ao vivo (zero TCB Ring 0)
 ├── tests/                          # Testes unitários no host + cobertura gcov/MC-DC + suíte JANA Studio (test_ide_studio.py)
 ├── scripts/                        # Setup WSL2, validador XML ACRN (validate_acrn_xml.py) e pipeline de build/verificação (build_and_verify.py, wp_tool.py)
 ├── Makefile                        # Alvos padronizados de build, provas formais e análise estática

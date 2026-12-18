@@ -22,7 +22,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from ide import CERT_ROOT, acrn_assistant, codegen, deploy_flow, sdd_lsp, server, tsp_tools, verification_panel  # noqa: E402
+from ide import CERT_ROOT, acrn_assistant, codegen, debug_engine, deploy_flow, sdd_lsp, server, tsp_tools, verification_panel  # noqa: E402
 
 
 class TestJanaStudioIde(unittest.TestCase):
@@ -46,6 +46,8 @@ class TestJanaStudioIde(unittest.TestCase):
                 self.assertIn("-Iinclude/posix", ke["arguments"])
             for he in host_entries:
                 self.assertNotIn("-Iinclude/posix", he["arguments"])
+            host_files = {pathlib.Path(e["file"]).name for e in host_entries}
+            self.assertIn("jana_debug_engine.c", host_files)
 
     def test_02_lsp_fallback_c11_acsl_tlaplus(self) -> None:
         ok_c = sdd_lsp.analyze_document("kernel/tsp_sched.c", run_compiler=True)
@@ -386,6 +388,399 @@ class TestJanaStudioIde(unittest.TestCase):
                         self.assertTrue(parsed["compile_check"]["compiled"])
                     if route == "/api/analyze":
                         self.assertGreater(parsed["error_count"], 0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_11_lsp_autocomplete_hover_goto_and_safe_save(self) -> None:
+        # 1. Project C11 / JANA symbol completion
+        comp_fn = sdd_lsp.complete_document("kernel/hm.c", content="jana_hm_re", line=1, col=11)
+        labels = [it["label"] for it in comp_fn["items"]]
+        self.assertIn("jana_hm_report_fault", labels)
+        self.assertIn("jana_hm_recover_partition", labels)
+
+        # 2. Struct member access completion (hm->)
+        c_member = "void f(jana_hm_state_t *hm) {\n    hm->\n}\n"
+        comp_mem = sdd_lsp.complete_document("kernel/hm.c", content=c_member, line=2, col=9)
+        mem_labels = [it["label"] for it in comp_mem["items"]]
+        self.assertIn("safe_mode", mem_labels)
+        self.assertIn("parts", mem_labels)
+        self.assertIn("trace", mem_labels)
+
+        # 2b. Chained / indexed struct member completion
+        c_chain = "void g(jana_hm_state_t *hm) {\n    hm->trace.\n    g_mc_sched.core_states[0].\n}\n"
+        comp_tr = sdd_lsp.complete_document("kernel/hm.c", content=c_chain, line=2, col=15)
+        self.assertIn("entries", [it["label"] for it in comp_tr["items"]])
+        comp_mc = sdd_lsp.complete_document("kernel/mc_sched.c", content=c_chain, line=3, col=31)
+        self.assertIn("ticks_remaining_in_window", [it["label"] for it in comp_mc["items"]])
+        # 3. ACSL completion inside /*@ ... */
+        comp_acsl = sdd_lsp.complete_document("kernel/hm.c", content="/*@ req\n", line=1, col=8)
+        self.assertIn("requires", [it["label"] for it in comp_acsl["items"]])
+
+        # 4. POSIX PSE51/PSE52 completion
+        comp_px = sdd_lsp.complete_document("kernel/kmain.c", content="clock_get", line=1, col=10)
+        self.assertIn("clock_gettime", [it["label"] for it in comp_px["items"]])
+
+        # 5. TLA+ completion
+        comp_tla = sdd_lsp.complete_document("certification/specs/tla/TspScheduler.tla", content="INV", line=1, col=4)
+        self.assertIn("INVARIANT", [it["label"] for it in comp_tla["items"]])
+
+        # 6. Hover & Go-to-Definition
+        hover = sdd_lsp.hover_document("kernel/kmain.c", content="jana_hm_report_fault(0);", line=1, col=6)
+        self.assertTrue(hover["found"])
+        self.assertIn("jana_hm_report_fault", hover["detail"])
+
+        gdef = sdd_lsp.goto_definition("kernel/kmain.c", content="jana_hm_report_fault(0);", line=1, col=6)
+        self.assertTrue(gdef["found"])
+        self.assertEqual(gdef["target_file"], "kernel/hm.c")
+        self.assertGreater(gdef["target_line"], 100)
+
+        # 7. Safe Save validation & temporary write/cleanup
+        with self.assertRaises(ValueError):
+            sdd_lsp.save_document("../../etc/passwd", "x")
+        with self.assertRaises(ValueError):
+            sdd_lsp.save_document(".git/config", "x")
+        with self.assertRaises(ValueError):
+            sdd_lsp.save_document("certification/.git/config", "x")
+        with self.assertRaises(ValueError):
+            sdd_lsp.save_document(".", "x")
+        with self.assertRaises(ValueError):
+            sdd_lsp.save_document("build/bad.c", "x")
+        with self.assertRaises(ValueError):
+            sdd_lsp.save_document("tests/_tmp_null.c", "abc\x00def")
+
+        tmp_rel = "tests/_tmp_ide_save_test.c"
+        tmp_abs = REPO_ROOT / tmp_rel
+        try:
+            saved = sdd_lsp.save_document(tmp_rel, "// SPDX-License-Identifier: Apache-2.0\nint jana_tmp_ok(void) { return 0; }\n")
+            self.assertTrue(saved["saved"])
+            self.assertEqual(saved["path"], tmp_rel)
+            self.assertIsNone(saved["tcb_warning"])
+            self.assertIn("jana_tmp_ok", tmp_abs.read_text(encoding="utf-8"))
+        finally:
+            if tmp_abs.exists():
+                tmp_abs.unlink()
+
+    def test_12_live_debugger_variables_write_and_breakpoints(self) -> None:
+        st = debug_engine.start_debug_session(backend="native-rtos")
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["backend"], "native-rtos")
+        self.assertIn("rip", st["registers"])
+        self.assertIn("cr3", st["registers"])
+        self.assertGreaterEqual(len(st["call_stack"]), 2)
+        self.assertEqual(st["call_stack"][0]["line"], 613)
+        self.assertEqual(st["call_stack"][1]["line"], 1185)
+
+        vars_by_name = {v["name"]: v for v in st["variables"]}
+        self.assertEqual(vars_by_name["g_dbg_tick"]["c_type"], "uint64_t")
+        self.assertEqual(vars_by_name["g_dbg_tick"]["size_bytes"], 8)
+        self.assertTrue(vars_by_name["g_dbg_tick"]["addr"].startswith("0x"))
+        self.assertEqual(vars_by_name["g_hm_state.safe_mode"]["c_type"], "bool")
+        self.assertEqual(vars_by_name["g_hm_state.safe_mode"]["size_bytes"], 1)
+        self.assertEqual(vars_by_name["g_mc_sched"]["c_type"], "jana_mc_sched_state_t")
+        self.assertGreater(vars_by_name["g_mc_sched"]["size_bytes"], 100)
+
+        # Live write scalar & struct field with readback confirmation
+        w1 = debug_engine.write_live_variable("g_dbg_tick", "77")
+        self.assertTrue(w1["ok"], msg=str(w1))
+        self.assertTrue(w1["verified_readback"])
+        self.assertEqual(w1["new_value_dec"], "77")
+        self.assertEqual(w1["new_value_hex"], "0x000000000000004d")
+
+        w2 = debug_engine.write_live_variable("g_mc_sched.core_states[0].ticks_remaining_in_window", "3")
+        self.assertTrue(w2["ok"], msg=str(w2))
+        self.assertEqual(w2["c_type"], "uint32_t")
+        self.assertEqual(w2["size_bytes"], 4)
+
+        insp = debug_engine.inspect_variables("g_dbg_tick")
+        self.assertEqual(insp["variables"][0]["value_dec"], "77")
+
+        # Strict validation failures
+        self.assertFalse(debug_engine.write_live_variable("g_mc_sched.core_states[0].ticks_remaining_in_window", "-5")["ok"])
+        self.assertFalse(debug_engine.write_live_variable("g_mc_sched.core_states[0].ticks_remaining_in_window", "999999999999")["ok"])
+        self.assertFalse(debug_engine.write_live_variable("g_hm_state.safe_mode", "maybe")["ok"])
+        self.assertFalse(debug_engine.write_live_variable("g_dbg_phase", "1")["ok"])  # read-only
+        self.assertFalse(debug_engine.write_live_variable("g_dbg_active_core", "99")["ok"])  # out of domain
+
+        # Breakpoint + Continue + Step + Stop
+        debug_engine.manage_breakpoint("clear")
+        bp = debug_engine.manage_breakpoint("add", location="jana_hm_hb_tick")
+        self.assertTrue(bp["ok"])
+        self.assertEqual(len(bp["breakpoints"]), 1)
+
+        cont = debug_engine.control_debug("continue")
+        self.assertEqual(cont["session_state"], "BREAKPOINT")
+        self.assertGreaterEqual(cont["breakpoints"][0]["hit_count"], 1)
+
+        # Deleting the hit breakpoint must clear BREAKPOINT state
+        bp_id = cont["breakpoints"][0]["id"]
+        debug_engine.manage_breakpoint("remove", bp_id=bp_id)
+        after_del = debug_engine.get_debug_state("native-rtos")
+        self.assertEqual(after_del["session_state"], "PAUSED")
+        self.assertEqual(after_del["last_hit_bp"], -1)
+
+        stepped = debug_engine.control_debug("step")
+        self.assertEqual(stepped["session_state"], "PAUSED")
+
+        stopped = debug_engine.control_debug("stop")
+        self.assertEqual(stopped["session_state"], "STOPPED")
+        debug_engine.manage_breakpoint("clear")
+
+    def test_13_array_inspector_live_edit_and_memory_dump(self) -> None:
+        debug_engine.start_debug_session(backend="native-rtos")
+        insp = debug_engine.inspect_variables()
+        arrs = {a["name"]: a for a in insp["arrays"]}
+
+        self.assertIn("g_telemetry_samples", arrs)
+        telem = arrs["g_telemetry_samples"]
+        self.assertEqual(telem["c_type"], "int32_t[16]")
+        self.assertEqual(telem["size_bytes"], 64)
+        self.assertEqual(telem["elem_size"], 4)
+        self.assertEqual(telem["length"], 16)
+        addr0 = int(telem["elements"][0]["addr"], 16)
+        addr1 = int(telem["elements"][1]["addr"], 16)
+        self.assertEqual(addr1 - addr0, 4)
+
+        # Live edit signed array element, uint8_t buffer element, and struct array field
+        w_arr = debug_engine.write_live_variable("g_telemetry_samples[3]", "-42")
+        self.assertTrue(w_arr["ok"], msg=str(w_arr))
+        self.assertEqual(w_arr["new_value_dec"], "-42")
+
+        w_buf = debug_engine.write_live_variable("g_ipc_payload_buf[0]", "0x41")
+        self.assertTrue(w_buf["ok"], msg=str(w_buf))
+        self.assertEqual(w_buf["new_value_dec"], "65")
+
+        w_spsc = debug_engine.write_live_variable("g_spsc_ring.slots[2].payload", "123456")
+        self.assertTrue(w_spsc["ok"], msg=str(w_spsc))
+        self.assertEqual(w_spsc["new_value_dec"], "123456")
+
+        # Confirm persisted values in memory
+        insp2 = debug_engine.inspect_variables()
+        arrs2 = {a["name"]: a for a in insp2["arrays"]}
+        self.assertEqual(arrs2["g_telemetry_samples"]["elements"][3]["value_dec"], "-42")
+        self.assertEqual(arrs2["g_ipc_payload_buf"]["elements"][0]["value_dec"], "65")
+        spsc_fields = {f["field"]: f for f in arrs2["g_spsc_ring.slots"]["elements"][2]["fields"]}
+        self.assertEqual(spsc_fields["payload"]["value_dec"], "123456")
+
+        # Bounds & type overflow rejection
+        self.assertFalse(debug_engine.write_live_variable("g_telemetry_samples[99]", "1")["ok"])
+        self.assertFalse(debug_engine.write_live_variable("g_ipc_payload_buf[0]", "300")["ok"])
+
+        # Live Hex + ASCII memory dump
+        mem = debug_engine.read_live_memory("g_ipc_payload_buf", 32)
+        self.assertTrue(mem["ok"])
+        self.assertEqual(mem["memory"]["rows"][0]["bytes"][0], 0x41)
+        self.assertTrue(mem["memory"]["rows"][0]["ascii"].startswith("A"))
+        self.assertFalse(debug_engine.read_live_memory("0x1000", 32)["ok"])
+
+    def test_14_gdb_mi2_parser_and_rip_decoder(self) -> None:
+        rec1 = debug_engine.GdbMiParser.parse_line(
+            '101^done,stack=[frame={level="0",addr="0x00101234",func="jana_kmain",file="kernel/kmain.c",line="1020"}]'
+        )
+        self.assertEqual(rec1["kind"], "result")
+        self.assertEqual(rec1["token"], 101)
+        self.assertEqual(rec1["class"], "done")
+        self.assertEqual(rec1["data"]["stack"][0]["frame"]["func"], "jana_kmain")
+
+        rec2 = debug_engine.GdbMiParser.parse_line('*stopped,reason="breakpoint-hit",bkptno="1"')
+        self.assertEqual(rec2["kind"], "exec")
+        self.assertEqual(rec2["class"], "stopped")
+        self.assertEqual(rec2["data"]["bkptno"], "1")
+
+        # Real symbolic RIP decoding via nm/addr2line (both ELF symbols and live engine ASLR/non-PIE RIP)
+        syms = debug_engine.list_elf_symbols()
+        self.assertGreater(len(syms), 0)
+        target_sym = syms[0]
+        dec = debug_engine.resolve_rip_symbol(target_sym["addr"])
+        self.assertEqual(dec["symbol"], target_sym["symbol"])
+        self.assertTrue(dec["clickable"])
+        self.assertTrue(dec["file"].endswith(".c"))
+
+        live_st = debug_engine.start_debug_session(backend="native-rtos")
+        self.assertEqual(live_st["rip_symbol"]["symbol"], "jana_mc_sched_tick_core")
+        self.assertEqual(live_st["rip_symbol"]["file"], "kernel/mc_sched.c")
+        self.assertGreaterEqual(live_st["rip_symbol"]["line"], 613)
+        self.assertTrue(live_st["rip_symbol"]["clickable"])
+
+        # End-to-end GdbMiSession protocol verification with a real fake-GDB/MI v2 subprocess
+        fake_gdb_script = """import sys
+print('=thread-group-added,id="i1"', flush=True)
+print('(gdb)', flush=True)
+bps = {}
+next_bp = 1
+var_val = 77
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    if line == '-gdb-exit':
+        print('^exit', flush=True)
+        break
+    tok = ''
+    i = 0
+    while i < len(line) and line[i].isdigit():
+        tok += line[i]
+        i += 1
+    cmd = line[i:]
+    if cmd.startswith('-target-select remote '):
+        print(f'{tok}^connected', flush=True)
+    elif cmd == '-data-list-register-names':
+        print(f'{tok}^done,register-names=["rax","rip","rsp","cr3"]', flush=True)
+    elif cmd == '-data-list-register-values x':
+        print(f'{tok}^done,register-values=[{{number="0",value="0x0"}},{{number="1",value="0x0000000000401000"}},{{number="2",value="0x0102ff00"}},{{number="3",value="0x01030000"}}]', flush=True)
+    elif cmd == '-stack-list-frames':
+        print(f'{tok}^done,stack=[frame={{level="0",addr="0x00101234",func="jana_kmain",file="kernel/kmain.c",line="1185"}}]', flush=True)
+    elif cmd == '-break-list':
+        body = ','.join(f'bkpt={{number="{bid}",type="breakpoint",enabled="{b["en"]}",addr="0x101234",func="{b["loc"]}",times="1"}}' for bid, b in bps.items())
+        print(f'{tok}^done,BreakpointTable={{nr_rows="{len(bps)}",body=[{body}]}}', flush=True)
+    elif cmd.startswith('-break-insert '):
+        loc = cmd.split(' ', 1)[1]
+        bps[next_bp] = {'loc': loc, 'en': 'y'}
+        print(f'{tok}^done,bkpt={{number="{next_bp}",func="{loc}"}}', flush=True)
+        next_bp += 1
+    elif cmd.startswith('-break-disable '):
+        bid = int(cmd.split(' ', 1)[1])
+        bps[bid]['en'] = 'n'
+        print(f'{tok}^done', flush=True)
+    elif cmd.startswith('-break-delete '):
+        for p in cmd.split()[1:]:
+            bps.pop(int(p), None)
+        print(f'{tok}^done', flush=True)
+    elif cmd in ('-exec-step', '-exec-continue', '-exec-run', '-exec-start'):
+        print(f'{tok}^running', flush=True)
+        print('*running,thread-id="all"', flush=True)
+        print('*stopped,reason="breakpoint-hit",bkptno="1"', flush=True)
+    elif cmd == '-exec-interrupt':
+        print(f'{tok}^done', flush=True)
+        print('*stopped,reason="signal-received"', flush=True)
+    elif cmd == '-data-evaluate-expression "g_dbg_tick"':
+        print(f'{tok}^done,value="{var_val}"', flush=True)
+    elif cmd == '-data-evaluate-expression "sizeof(g_dbg_tick)"':
+        print(f'{tok}^done,value="8"', flush=True)
+    elif cmd == '-data-evaluate-expression "&(g_dbg_tick)"':
+        print(f'{tok}^done,value="0x601020"', flush=True)
+    elif cmd.startswith('-var-create - * "g_dbg_tick"'):
+        print(f'{tok}^done,name="var1",type="uint64_t"', flush=True)
+    elif cmd.startswith('-var-assign "var1" '):
+        var_val = int(cmd.split('"')[-2], 0)
+        print(f'{tok}^done,value="{var_val}"', flush=True)
+    elif cmd.startswith('-var-delete '):
+        print(f'{tok}^done', flush=True)
+    elif cmd.startswith('-data-read-memory-bytes '):
+        print(f'{tok}^done,memory=[{{begin="0x00601020",offset="0x0",contents="4142434400000000"}}]', flush=True)
+    else:
+        print(f'{tok}^done', flush=True)
+    print('(gdb)', flush=True)
+"""
+        with tempfile.TemporaryDirectory(prefix="jana_fake_gdb_") as tmp:
+            fg = pathlib.Path(tmp) / "fake_gdb.py"
+            fg.write_text(fake_gdb_script, encoding="utf-8")
+            sess = debug_engine.GdbMiSession(gdb_cmd=[sys.executable, str(fg)])
+            try:
+                with self.assertRaises(ValueError):
+                    sess.start(elf_path="../../etc/passwd", remote="127.0.0.1:1234")
+                st_gdb = sess.start(elf_path="ide/server.py", remote="127.0.0.1:1234")
+                self.assertTrue(st_gdb["ok"])
+                self.assertEqual(st_gdb["backend"], "gdb-mi2")
+                self.assertEqual(st_gdb["registers"]["cr3"], "0x01030000")
+                self.assertEqual(st_gdb["call_stack"][0]["func"], "jana_kmain")
+
+                bp_add = sess.manage_breakpoint("add", location="jana_hm_hb_tick")
+                self.assertEqual(len(bp_add["breakpoints"]), 1)
+                bp_tog = sess.manage_breakpoint("toggle", bp_id=1)
+                self.assertFalse(bp_tog["breakpoints"][0]["enabled"])
+                st_step = sess.control("step")
+                self.assertEqual(st_step["session_state"], "BREAKPOINT")
+
+                insp_gdb = sess.inspect_variables("g_dbg_tick")
+                self.assertEqual(insp_gdb["variables"][0]["c_type"], "uint64_t")
+                self.assertEqual(insp_gdb["variables"][0]["size_bytes"], 8)
+                wr_gdb = sess.write_expr("g_dbg_tick", "99")
+                self.assertTrue(wr_gdb["ok"])
+                self.assertEqual(wr_gdb["new_value_dec"], "99")
+                self.assertEqual(wr_gdb["new_value_hex"], "0x63")
+
+                mem_gdb = sess.read_memory("g_dbg_tick", 8)
+                self.assertTrue(mem_gdb["ok"])
+                self.assertEqual(mem_gdb["memory"]["rows"][0]["ascii"], "ABCD....")
+
+                sess.manage_breakpoint("remove", bp_id=1)
+                self.assertEqual(sess.get_state()["breakpoints"], [])
+            finally:
+                sess.stop()
+
+    def test_15_live_hm_fault_recover_heartbeat_and_http_v2(self) -> None:
+        debug_engine.start_debug_session(backend="native-rtos")
+        hm0 = debug_engine.get_live_hm_view()
+        self.assertEqual(hm0["source"], "kernel/hm.c (live)")
+        self.assertGreaterEqual(len(hm0["trace"]), 1)
+        self.assertEqual(hm0["trace"][0]["rip_decoded"]["symbol"], "jana_mc_sched_tick_core")
+        self.assertTrue(hm0["trace"][0]["rip_decoded"]["clickable"])
+
+        syms = debug_engine.list_elf_symbols()
+        fault_rip = syms[0]["addr"] if syms else "0x00100000"
+        hm1 = debug_engine.inject_hm_fault(part_id=0, fault_class="#UD", rip=fault_rip, err_code="0x4", tick=42)
+        self.assertEqual(hm1["parts"][0]["state"], "RESTARTING")
+        last_trace = hm1["trace"][-1]
+        self.assertEqual(last_trace["fault_class"], "#UD")
+        self.assertTrue(last_trace["rip_decoded"]["clickable"])
+
+        hm_rec = debug_engine.recover_hm_partition(part_id=0)
+        self.assertEqual(hm_rec["parts"][0]["state"], "HEALTHY")
+
+        # Drive real Linux heartbeat ONLINE -> LOST -> SAFE_DEGRADED
+        for _ in range(5):
+            hm_hb = debug_engine.hm_heartbeat_op("tick", linux_part_id=1)
+        self.assertEqual(hm_hb["heartbeat"]["state"], "SAFE_DEGRADED")
+        self.assertTrue(hm_hb["safe_mode"])
+        hm_feed = debug_engine.hm_heartbeat_op("feed")
+        self.assertEqual(hm_feed["heartbeat"]["feed_count"], 2)
+
+        # Recovery denied while safe_mode is active, then reset_hm_state clears it
+        hm_denied = debug_engine.recover_hm_partition(part_id=1)
+        self.assertFalse(hm_denied["ok"])
+        self.assertIn("DENIED", hm_denied["status_message"])
+        hm_reset = debug_engine.reset_hm_state()
+        self.assertTrue(hm_reset["ok"])
+        self.assertFalse(hm_reset["safe_mode"])
+
+        # Verify all new HTTP v2 endpoints
+        debug_engine.start_debug_session(backend="native-rtos")
+        srv = server.create_server("127.0.0.1", 0)
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            for path in ("/api/debug/state", "/api/debug/inspect", "/api/debug/memory?target=g_telemetry_samples&length=32"):
+                with urllib.request.urlopen(base + path, timeout=10) as resp:
+                    self.assertEqual(resp.status, 200)
+                    data = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(data["ok"])
+
+            for route, payload in [
+                ("/api/lsp/complete", {"path": "kernel/hm.c", "content": "jana_hm_re", "line": 1, "col": 11}),
+                ("/api/lsp/hover", {"path": "kernel/kmain.c", "content": "jana_hm_report_fault", "line": 1, "col": 5}),
+                ("/api/lsp/definition", {"path": "kernel/kmain.c", "content": "jana_hm_report_fault", "line": 1, "col": 5}),
+                ("/api/debug/control", {"action": "step"}),
+                ("/api/debug/breakpoint", {"action": "add", "location": "jana_sched_tick"}),
+                ("/api/debug/write", {"expr": "g_telemetry_samples[0]", "value": "999"}),
+                ("/api/hm/fault", {"part_id": 0, "fault_class": "#DE", "rip": fault_rip}),
+                ("/api/hm/recover", {"part_id": 0}),
+                ("/api/hm/reset", {}),
+                ("/api/hm/heartbeat", {"action": "feed"}),
+                ("/api/hm/resolve-rip", {"rip": fault_rip}),
+            ]:
+                req = urllib.request.Request(
+                    base + route,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    self.assertEqual(resp.status, 200)
+                    parsed = json.loads(resp.read().decode("utf-8"))
+                    self.assertNotIn("error", parsed, msg=f"{route} returned error: {parsed}")
         finally:
             srv.shutdown()
             srv.server_close()

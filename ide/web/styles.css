@@ -124,7 +124,12 @@ body {
 }
 .btn-sm { padding: 4px 8px; font-size: 11px; }
 .btn-xs { padding: 3px 6px; font-size: 11px; background: #334155; }
+.btn-ok { background: #15803d; }
+.btn-ok:hover { background: #166534; }
+.btn-warn { background: #b45309; }
+.btn-warn:hover { background: #92400e; }
 .btn:hover, .btn-sm:hover { background: #0369a1; }
+.mb-sm { margin-bottom: 8px; }
 
 .row-actions, .quick-cmds { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .mt { margin-top: 12px; }
@@ -251,3 +256,87 @@ body {
 }
 .acrn-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .acrn-card { background: #0f172a; border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-size: 12px; }
+
+.hover-bar {
+  background: #0b1120;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #bae6fd;
+}
+
+.autocomplete-popup {
+  position: absolute;
+  left: 48px;
+  bottom: 8px;
+  right: 8px;
+  max-height: 190px;
+  overflow: auto;
+  background: #0f172a;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  z-index: 30;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+}
+.ac-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+  border-bottom: 1px solid #1e293b;
+}
+.ac-item.active, .ac-item:hover { background: #1e293b; }
+.ac-label { color: #f8fafc; font-weight: 700; }
+.ac-detail { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+
+.table-wrap {
+  max-height: 310px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #0f172a;
+}
+.dbg-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.dbg-table th {
+  position: sticky;
+  top: 0;
+  background: #020617;
+  color: var(--accent);
+  text-align: left;
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.dbg-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid #1e293b;
+  vertical-align: middle;
+}
+.dbg-edit-inp {
+  width: 96px;
+  background: #020617;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 2px 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.svg-chart-box {
+  background: #020617;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px;
+  min-height: 120px;
+}
+.svg-chart-box svg { width: 100%; height: 118px; display: block; }
