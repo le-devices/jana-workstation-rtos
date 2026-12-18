@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 import zipfile
@@ -770,6 +771,272 @@ for raw in sys.stdin:
                 ("/api/hm/reset", {}),
                 ("/api/hm/heartbeat", {"action": "feed"}),
                 ("/api/hm/resolve-rip", {"rip": fault_rip}),
+            ]:
+                req = urllib.request.Request(
+                    base + route,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    self.assertEqual(resp.status, 200)
+                    parsed = json.loads(resp.read().decode("utf-8"))
+                    self.assertNotIn("error", parsed, msg=f"{route} returned error: {parsed}")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_16_find_implementation_references_and_global_symbol_search(self) -> None:
+        # 1. Find implementation from header declaration -> .c implementation
+        impl_mtx = sdd_lsp.find_implementation(
+            "include/jana/posix/jana_pthread.h",
+            symbol="jana_pthread_mutex_lock",
+        )
+        self.assertTrue(impl_mtx["found"], msg=str(impl_mtx))
+        self.assertEqual(impl_mtx["kind"], "Function")
+        self.assertEqual(impl_mtx["target_file"], "posix/posix_pthread.c")
+        self.assertGreater(impl_mtx["target_line"], 200)
+        self.assertGreaterEqual(len(impl_mtx["implementations"]), 1)
+        self.assertGreaterEqual(len(impl_mtx["declarations"]), 1)
+
+        # 2. Find implementation from cursor inside a call site
+        impl_call = sdd_lsp.find_implementation(
+            "kernel/kmain.c",
+            content="jana_posix_mq_send(&tbl, fd, msg, 4, 1);",
+            line=1,
+            col=6,
+        )
+        self.assertTrue(impl_call["found"])
+        self.assertEqual(impl_call["target_file"], "posix/posix_ipc.c")
+
+        # 3. Find implementation/definition of a struct with fields
+        impl_st = sdd_lsp.find_implementation("kernel/hm.c", symbol="jana_pthread_mutex_t")
+        self.assertTrue(impl_st["found"])
+        self.assertEqual(impl_st["kind"], "Struct")
+        self.assertEqual(impl_st["target_file"], "include/jana/posix/jana_pthread.h")
+        field_names = [f["name"] for f in impl_st["struct_info"]["fields"]]
+        self.assertIn("prioceiling", field_names)
+        self.assertIn("protocol", field_names)
+
+        # Negative test for unknown symbol
+        missing = sdd_lsp.find_implementation("kernel/hm.c", symbol="jana_nonexistent_symbol_xyz")
+        self.assertFalse(missing["found"])
+
+        # 4. Find references across project
+        refs = sdd_lsp.find_references("kernel/hm.c", symbol="jana_hm_report_fault")
+        self.assertTrue(refs["found"])
+        self.assertGreaterEqual(refs["total_count"], 4)
+        roles = {r["role"] for r in refs["references"]}
+        self.assertIn("implementation", roles)
+        self.assertIn("declaration", roles)
+        self.assertIn("reference", roles)
+
+        # 5. Global symbol & struct search
+        sym_res = sdd_lsp.search_symbols(query="jana_mq_desc_t", kind="struct")
+        self.assertGreaterEqual(sym_res["total_count"], 1)
+        self.assertEqual(sym_res["items"][0]["name"], "jana_mq_desc_t")
+        self.assertIn("maxmsg", [f["name"] for f in sym_res["items"][0]["fields"]])
+
+        fld_res = sdd_lsp.search_symbols(query="prioceiling", kind="field")
+        self.assertTrue(any(it["name"] == "jana_pthread_mutex_t.prioceiling" for it in fld_res["items"]))
+
+        # Regression checks: function-pointer typedef must not index 'void' as a function;
+        # struct_def / enum_def roles must be accurately classified & prioritized in find_references;
+        # typedef search must work.
+        idx = sdd_lsp.build_project_symbol_index(force=True)
+        self.assertNotIn("void", idx["functions"])
+        mtx_refs = sdd_lsp.find_references("include/jana/posix/jana_pthread.h", symbol="jana_pthread_mutex_t")
+        self.assertTrue(any(r["role"] == "struct_def" and r["file"] == "include/jana/posix/jana_pthread.h" for r in mtx_refs["references"]))
+        st_refs = sdd_lsp.find_references("include/jana/types.h", symbol="jana_status_t", limit=50)
+        self.assertTrue(any(r["role"] == "enum_def" and r["file"] == "include/jana/types.h" for r in st_refs["references"]))
+        td_res = sdd_lsp.search_symbols(query="pthread_mutex_t", kind="typedef")
+        self.assertTrue(any(it["name"] == "pthread_mutex_t" for it in td_res["items"]))
+
+    def test_17_execution_control_step_into_out_run_pause_and_watchpoints(self) -> None:
+        debug_engine.manage_breakpoint("clear")
+        debug_engine.manage_watchpoint("clear")
+        st0 = debug_engine.start_debug_session(backend="native-rtos")
+        self.assertEqual(st0["session_state"], "PAUSED")
+        self.assertEqual(st0["call_depth"], 0)
+        self.assertEqual(len(st0["call_stack"]), 2)
+        self.assertGreaterEqual(len(st0["timeline"]), 1)
+
+        # Step Into -> inner RTOS function frame (depth=1, 3 frames)
+        st_in = debug_engine.control_debug("step_into")
+        self.assertEqual(st_in["call_depth"], 1)
+        self.assertEqual(len(st_in["call_stack"]), 3)
+        self.assertEqual(st_in["call_stack"][0]["func"], "jana_sched_tick")
+        self.assertEqual(st_in["call_stack"][0]["file"], "kernel/tsp_sched.c")
+        self.assertEqual(st_in["rip_symbol"]["symbol"], "jana_sched_tick")
+
+        # Step Out -> back to caller frame (depth=0, 2 frames)
+        st_out = debug_engine.control_debug("step_out")
+        self.assertEqual(st_out["call_depth"], 0)
+        self.assertEqual(len(st_out["call_stack"]), 2)
+        self.assertEqual(st_out["call_stack"][0]["func"], "jana_mc_sched_tick_core")
+
+        # Step Over -> advances phase
+        st_over = debug_engine.control_debug("step_over")
+        self.assertEqual(st_over["phase"], 1)
+
+        # Continuous Run + Pause (poll up to 8.0s for full 8-phase cycle + cold addr2line cache)
+        st_run = debug_engine.control_debug("run", interval_ms=50)
+        self.assertTrue(st_run["running"])
+        self.assertEqual(st_run["session_state"], "RUNNING")
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            cur = debug_engine.get_debug_state("native-rtos")
+            if cur["tick"] > st_over["tick"]:
+                break
+            time.sleep(0.15)
+        st_pause = debug_engine.control_debug("pause")
+        self.assertFalse(st_pause["running"])
+        self.assertEqual(st_pause["session_state"], "PAUSED")
+        self.assertGreater(st_pause["tick"], st_over["tick"])
+        self.assertGreater(st_pause["timeline"][-1]["seq"], st_over["timeline"][-1]["seq"])
+
+        # Data Watchpoint triggers when watched variable mutates
+        debug_engine.manage_watchpoint("clear")
+        bad_wp = debug_engine.manage_watchpoint("add", expr="no_such_var_xyz")
+        self.assertFalse(bad_wp["ok"])
+
+        wp_add = debug_engine.manage_watchpoint("add", expr="g_dbg_tick")
+        self.assertTrue(wp_add["ok"], msg=str(wp_add))
+        self.assertEqual(len(wp_add["watchpoints"]), 1)
+
+        st_cont = debug_engine.control_debug("continue")
+        self.assertEqual(st_cont["session_state"], "WATCHPOINT")
+        self.assertGreater(st_cont["last_hit_wp"], 0)
+        self.assertGreaterEqual(st_cont["watchpoints"][0]["hit_count"], 1)
+        self.assertNotEqual(st_cont["watchpoints"][0]["old_value"], st_cont["watchpoints"][0]["new_value"])
+
+        # Clearing hit watchpoint returns session_state to PAUSED
+        debug_engine.manage_watchpoint("clear")
+        st_after = debug_engine.get_debug_state("native-rtos")
+        self.assertEqual(st_after["last_hit_wp"], -1)
+        self.assertEqual(st_after["session_state"], "PAUSED")
+        self.assertTrue(any(e["event"] == "WATCHPOINT" for e in st_after["timeline"]))
+
+        # Inner RTOS breakpoint (posix/posix_pthread.c:248 -> jana_pthread_mutex_lock) lands at depth=1;
+        # Step Out from BREAKPOINT must clear BREAKPOINT state -> PAUSED.
+        debug_engine.start_debug_session(backend="native-rtos")
+        debug_engine.manage_breakpoint("clear")
+        bp_in = debug_engine.manage_breakpoint("add", location="posix/posix_pthread.c:248")
+        self.assertTrue(bp_in["ok"])
+        st_in_bp = debug_engine.control_debug("continue")
+        self.assertEqual(st_in_bp["session_state"], "BREAKPOINT")
+        self.assertEqual(st_in_bp["call_depth"], 1)
+        self.assertEqual(st_in_bp["call_stack"][0]["func"], "jana_pthread_mutex_lock")
+        st_step_out_bp = debug_engine.control_debug("step_out")
+        self.assertEqual(st_step_out_bp["session_state"], "PAUSED")
+        self.assertEqual(st_step_out_bp["call_depth"], 0)
+        debug_engine.manage_breakpoint("clear")
+
+        # Watchpoint on pthread mutex locked state triggers when phase 6 locks mutex 0
+        wp_mtx = debug_engine.manage_watchpoint("add", expr="g_pthread_tbl.mutexes[0].locked")
+        self.assertTrue(wp_mtx["ok"], msg=str(wp_mtx))
+        st_mtx_wp = debug_engine.control_debug("continue")
+        self.assertEqual(st_mtx_wp["session_state"], "WATCHPOINT")
+        debug_engine.manage_watchpoint("clear")
+
+    def test_18_live_threads_prio_protect_queues_ipc_and_http_sse_v3(self) -> None:
+        st = debug_engine.start_debug_session(backend="native-rtos")
+        th = st["threads"]
+        self.assertEqual(th["thread_count"], 4)
+        self.assertEqual(th["mutex_count"], 2)
+        self.assertEqual(th["sem_count"], 2)
+        self.assertEqual(th["threads"][1]["name"], "TelemetryTx")
+        self.assertEqual(th["threads"][1]["base_priority"], 16)
+        self.assertEqual(th["mutexes"][0]["protocol"], "PTHREAD_PRIO_PROTECT")
+
+        # Live PTHREAD_PRIO_PROTECT boost on mutex lock, then restore on unlock
+        lk = debug_engine.thread_sync_op("lock_mutex", target_id=0, tid=1)
+        self.assertTrue(lk["ok"], msg=str(lk))
+        t1 = lk["threads"]["threads"][1]
+        self.assertEqual(t1["effective_priority"], 30)
+        self.assertTrue(t1["boosted"])
+        self.assertEqual(t1["held_mutex_count"], 1)
+
+        ulk = debug_engine.thread_sync_op("unlock_mutex", target_id=0, tid=1)
+        self.assertTrue(ulk["ok"], msg=str(ulk))
+        self.assertEqual(ulk["threads"]["threads"][1]["effective_priority"], 16)
+        self.assertFalse(ulk["threads"]["threads"][1]["boosted"])
+
+        # Live semaphore post & trywait
+        sp = debug_engine.thread_sync_op("sem_post", target_id=1, tid=0)
+        self.assertTrue(sp["ok"])
+        self.assertEqual(sp["threads"]["semaphores"][1]["value"], 1)
+        sw = debug_engine.thread_sync_op("sem_trywait", target_id=1, tid=0)
+        self.assertTrue(sw["ok"])
+        self.assertEqual(sw["threads"]["semaphores"][1]["value"], 0)
+
+        # Live queues (mq_*, shm, spsc, ivshmem, ipc_caps)
+        qs = st["queues"]
+        mq_names = [m["name"] for m in qs["mq"]]
+        self.assertIn("/cmd_q", mq_names)
+        self.assertIn("/telem_q", mq_names)
+        self.assertIn("/fault_q", mq_names)
+        self.assertEqual(len(qs["shm"]), 2)
+        self.assertEqual(qs["spsc"]["capacity"], 16)
+        self.assertTrue(qs["ivshmem"]["valid"])
+        self.assertGreaterEqual(len(qs["ipc_caps"]), 2)
+
+        q_tx = debug_engine.queue_op("mq_send", index=1, payload="V3_TEST", prio=3)
+        self.assertTrue(q_tx["ok"], msg=str(q_tx))
+        telem_q = next(m for m in q_tx["queues"]["mq"] if m["name"] == "/telem_q")
+        self.assertTrue(any(m["ascii"] == "V3_TEST" for m in telem_q["messages"]))
+
+        q_rx = debug_engine.queue_op("mq_recv", index=1)
+        self.assertTrue(q_rx["ok"])
+        spsc_tx = debug_engine.queue_op("spsc_enqueue", index=0, payload="9001")
+        self.assertTrue(spsc_tx["ok"])
+        spsc_rx = debug_engine.queue_op("spsc_dequeue", index=0)
+        self.assertTrue(spsc_rx["ok"])
+        iv_tx = debug_engine.queue_op("ivshmem_send", index=0, payload="IV_V3", prio=5)
+        self.assertTrue(iv_tx["ok"])
+        iv_rx = debug_engine.queue_op("ivshmem_recv", index=0)
+        self.assertTrue(iv_rx["ok"])
+        st_tl = debug_engine.get_debug_state("native-rtos")["timeline"]
+        tl_funcs = {e["func"] for e in st_tl if e["event"] == "QUEUE_OP"}
+        self.assertIn("jana_spsc_dequeue", tl_funcs)
+        self.assertIn("jana_ivshmem_recv", tl_funcs)
+
+        # HTTP v3 endpoints + SSE /api/debug/stream
+        srv = server.create_server("127.0.0.1", 0)
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            for path in (
+                "/api/lsp/symbols?q=pthread&kind=all",
+                "/api/debug/threads",
+                "/api/debug/queues",
+            ):
+                with urllib.request.urlopen(base + path, timeout=10) as resp:
+                    self.assertEqual(resp.status, 200)
+                    parsed = json.loads(resp.read().decode("utf-8"))
+                    self.assertNotIn("error", parsed)
+
+            with urllib.request.urlopen(base + "/api/debug/stream?once=1", timeout=10) as resp:
+                self.assertEqual(resp.status, 200)
+                ctype = resp.headers.get("Content-Type", "")
+                self.assertIn("text/event-stream", ctype)
+                sse_body = resp.read().decode("utf-8")
+                self.assertIn("event: debug_state", sse_body)
+                self.assertIn("data: {", sse_body)
+
+            for route, payload in [
+                ("/api/lsp/implementation", {"path": "include/jana/posix/jana_pthread.h", "symbol": "jana_pthread_mutex_lock"}),
+                ("/api/lsp/references", {"path": "kernel/hm.c", "symbol": "jana_hm_report_fault"}),
+                ("/api/debug/control", {"action": "step_into"}),
+                ("/api/debug/control", {"action": "step_out"}),
+                ("/api/debug/control", {"action": "run", "interval_ms": 80}),
+                ("/api/debug/control", {"action": "pause"}),
+                ("/api/debug/watchpoint", {"action": "add", "expr": "g_dbg_tick"}),
+                ("/api/debug/watchpoint", {"action": "clear"}),
+                ("/api/debug/thread-op", {"action": "sem_post", "target_id": 0, "tid": 0}),
+                ("/api/debug/queue-op", {"action": "mq_send", "index": 2, "payload": "FLT_TEST", "prio": 4}),
             ]:
                 req = urllib.request.Request(
                     base + route,

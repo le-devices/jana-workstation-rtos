@@ -768,15 +768,17 @@ def invalidate_symbol_index() -> None:
 
 
 def build_project_symbol_index(force: bool = False) -> dict[str, Any]:
-    """Index functions, typedef structs (with fields), macros, and ACSL predicates across JANA sources."""
+    """Index functions (declarations + implementations), structs (with fields), enums, macros, and ACSL predicates."""
     global _SYMBOL_INDEX_CACHE
     if _SYMBOL_INDEX_CACHE is not None and not force:
         return _SYMBOL_INDEX_CACHE
 
     functions: dict[str, dict[str, Any]] = {}
     structs: dict[str, dict[str, Any]] = {}
+    enums: dict[str, dict[str, Any]] = {}
     macros: dict[str, dict[str, Any]] = {}
     predicates: dict[str, dict[str, Any]] = {}
+    typedefs: dict[str, dict[str, Any]] = {}
 
     scan_dirs = ["include", "kernel", "posix", "shell", "drivers", "arch", "ide"]
     fn_sig_re = re.compile(
@@ -784,7 +786,9 @@ def build_project_symbol_index(force: bool = False) -> dict[str, Any]:
         re.MULTILINE,
     )
     struct_re = re.compile(r"typedef\s+struct\s*\{([^}]*)\}\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*;", re.DOTALL)
-    field_re = re.compile(r"^\s*([a-zA-Z_][a-zA-Z0-9_\s\*]+?)\s+([a-zA-Z_][a-zA-Z0-9_]*)(?:\s*\[([^\]]+)\])?\s*;\s*$")
+    enum_re = re.compile(r"typedef\s+enum\s*\{([^}]*)\}\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*;", re.DOTALL)
+    typedef_simple_re = re.compile(r"^\s*typedef\s+(?!struct\b)(?!enum\b)([^;]+?)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*;", re.MULTILINE)
+    field_re = re.compile(r"^\s*(?:JANA_CACHELINE_ALIGN\s+)?([a-zA-Z_][a-zA-Z0-9_\s\*]+?)\s+([a-zA-Z_][a-zA-Z0-9_]*)(?:\s*\[([^\]]+)\])?\s*;\s*$")
     macro_re = re.compile(r"^\s*#\s*define\s+([A-Z][A-Z0-9_]+)\s+([^\n/]+)", re.MULTILINE)
     pred_re = re.compile(r"^\s*(?:predicate|logic\s+[a-zA-Z_]+)\s+(jana_[a-zA-Z0-9_]+)", re.MULTILINE)
 
@@ -813,6 +817,7 @@ def build_project_symbol_index(force: bool = False) -> dict[str, Any]:
             for m in struct_re.finditer(text):
                 body, sname = m.group(1), m.group(2)
                 line_no = text[: m.start()].count("\n") + 1
+                end_line_no = text[: m.end()].count("\n") + 1
                 fields: list[dict[str, str]] = []
                 for fline in body.splitlines():
                     fm = field_re.match(fline)
@@ -821,7 +826,39 @@ def build_project_symbol_index(force: bool = False) -> dict[str, Any]:
                         fname = fm.group(2).strip()
                         arr = f"[{fm.group(3).strip()}]" if fm.group(3) else ""
                         fields.append({"name": fname, "type": f"{ftype}{arr}"})
-                structs[sname] = {"name": sname, "fields": fields, "file": rel, "line": line_no}
+                structs[sname] = {
+                    "name": sname,
+                    "fields": fields,
+                    "file": rel,
+                    "line": line_no,
+                    "end_line": end_line_no,
+                    "reqs": file_reqs,
+                }
+
+            for m in enum_re.finditer(text):
+                body, ename = m.group(1), m.group(2)
+                line_no = text[: m.start()].count("\n") + 1
+                end_line_no = text[: m.end()].count("\n") + 1
+                enumerators = [
+                    re.split(r"[=\s]", tok.strip())[0]
+                    for tok in body.split(",")
+                    if tok.strip() and not tok.strip().startswith("/*")
+                ]
+                enums[ename] = {
+                    "name": ename,
+                    "enumerators": enumerators,
+                    "file": rel,
+                    "line": line_no,
+                    "end_line": end_line_no,
+                    "reqs": file_reqs,
+                }
+
+            for m in typedef_simple_re.finditer(text):
+                base_t = re.sub(r"\s+", " ", m.group(1).strip())
+                tname = m.group(2).strip()
+                if "(" not in base_t:
+                    line_no = text[: m.start()].count("\n") + 1
+                    typedefs.setdefault(tname, {"name": tname, "underlying": base_t, "file": rel, "line": line_no})
 
             for m in pred_re.finditer(text):
                 pname = m.group(1)
@@ -832,28 +869,62 @@ def build_project_symbol_index(force: bool = False) -> dict[str, Any]:
                 ret_t = re.sub(r"\s+", " ", m.group(1).strip())
                 fname = m.group(2).strip()
                 params = re.sub(r"\s+", " ", m.group(3).strip())
-                if fname in {"if", "for", "while", "switch", "else", "sizeof"}:
+                hdr_txt = m.group(0)
+                if (
+                    fname in {"if", "for", "while", "switch", "else", "sizeof"}
+                    or hdr_txt.lstrip().startswith("typedef")
+                    or ret_t == "typedef"
+                    or ret_t.startswith("typedef ")
+                    or "(*" in hdr_txt
+                ):
                     continue
                 line_no = text[: m.start()].count("\n") + 1
-                is_def = m.group(0).rstrip().endswith("{")
+                is_def = hdr_txt.rstrip().endswith("{")
+                is_static = "static " in hdr_txt or hdr_txt.lstrip().startswith("static")
+                is_inline = "inline " in hdr_txt
+                sig_str = f"{ret_t} {fname}({params})"
+                loc_rec = {
+                    "file": rel,
+                    "line": line_no,
+                    "signature": sig_str,
+                    "is_static": is_static,
+                    "is_inline": is_inline,
+                }
                 existing = functions.get(fname)
-                # Prefer .c definition over .h declaration for go-to-definition, or keep header signature
-                if existing is None or (is_def and not existing.get("is_def", False)):
+                if existing is None:
                     functions[fname] = {
                         "name": fname,
-                        "signature": f"{ret_t} {fname}({params})",
+                        "signature": sig_str,
                         "return_type": ret_t,
                         "file": rel,
                         "line": line_no,
                         "is_def": is_def,
-                        "reqs": file_reqs,
+                        "reqs": list(file_reqs),
+                        "declarations": [] if is_def else [loc_rec],
+                        "implementations": [loc_rec] if is_def else [],
                     }
+                else:
+                    if is_def:
+                        existing["implementations"].append(loc_rec)
+                        if not existing.get("is_def", False):
+                            existing["signature"] = sig_str
+                            existing["return_type"] = ret_t
+                            existing["file"] = rel
+                            existing["line"] = line_no
+                            existing["is_def"] = True
+                    else:
+                        existing["declarations"].append(loc_rec)
+                    for rid in file_reqs:
+                        if rid not in existing["reqs"]:
+                            existing["reqs"].append(rid)
 
     _SYMBOL_INDEX_CACHE = {
         "functions": functions,
         "structs": structs,
+        "enums": enums,
         "macros": macros,
         "predicates": predicates,
+        "typedefs": typedefs,
     }
     return _SYMBOL_INDEX_CACHE
 
@@ -1198,8 +1269,8 @@ def goto_definition(rel_path: str, content: str | None = None, line: int = 1, co
                     pass
 
     idx = build_project_symbol_index()
-    for bucket in ("functions", "structs", "macros", "predicates"):
-        if word in idx[bucket]:
+    for bucket in ("functions", "structs", "enums", "macros", "predicates", "typedefs"):
+        if word in idx.get(bucket, {}):
             entry = idx[bucket][word]
             return {
                 "found": True,
@@ -1227,6 +1298,374 @@ def goto_definition(rel_path: str, content: str | None = None, line: int = 1, co
             }
 
     return {"found": False, "symbol": word, "provider": "fallback-c11-sdd"}
+
+
+def find_implementation(
+    rel_path: str = "",
+    content: str | None = None,
+    line: int = 1,
+    col: int = 1,
+    symbol: str | None = None,
+) -> dict[str, Any]:
+    """Find concrete C implementation (.c / inline) or struct/enum/macro definition for a symbol."""
+    norm_rel = ""
+    if rel_path:
+        target = resolve_repo_path(rel_path)
+        norm_rel = str(target.relative_to(REPO_ROOT)).replace("\\", "/")
+        if content is None and target.is_file():
+            content = target.read_text(encoding="utf-8", errors="replace")
+
+    word = (symbol or "").strip()
+    if not word and content is not None:
+        _, word, _ = _extract_word_at(content, line, col)
+    if not word:
+        return {"found": False, "symbol": "", "implementations": [], "declarations": [], "provider": "fallback-c11-sdd"}
+
+    if not symbol and norm_rel.endswith((".c", ".h")) and content is not None and shutil.which("clangd"):
+        res = _query_clangd_lsp_action("textDocument/implementation", norm_rel, content, line, col)
+        locs = res if isinstance(res, list) else ([res] if isinstance(res, dict) else [])
+        clangd_impls: list[dict[str, Any]] = []
+        for loc in locs:
+            uri = loc.get("uri") or loc.get("targetUri") or ""
+            rng = loc.get("range") or loc.get("targetSelectionRange") or {}
+            start = rng.get("start", {})
+            if uri.startswith("file://"):
+                from urllib.parse import unquote, urlparse
+
+                p = pathlib.Path(unquote(urlparse(uri).path))
+                try:
+                    t_rel = str(p.resolve().relative_to(REPO_ROOT.resolve())).replace("\\", "/")
+                    clangd_impls.append(
+                        {"file": t_rel, "line": int(start.get("line", 0)) + 1, "col": int(start.get("character", 0)) + 1}
+                    )
+                except Exception:
+                    pass
+        if clangd_impls:
+            return {
+                "found": True,
+                "symbol": word,
+                "kind": "Function",
+                "target_file": clangd_impls[0]["file"],
+                "target_line": clangd_impls[0]["line"],
+                "target_col": clangd_impls[0]["col"],
+                "implementations": clangd_impls,
+                "declarations": [],
+                "provider": "clangd-lsp",
+            }
+
+    idx = build_project_symbol_index()
+    if word in idx["functions"]:
+        fn = idx["functions"][word]
+        impls = fn.get("implementations", [])
+        decls = fn.get("declarations", [])
+        primary = impls[0] if impls else (decls[0] if decls else {"file": fn["file"], "line": fn["line"]})
+        return {
+            "found": True,
+            "symbol": word,
+            "kind": "Function",
+            "signature": fn["signature"],
+            "has_c_implementation": len(impls) > 0,
+            "target_file": primary["file"],
+            "target_line": int(primary["line"]),
+            "target_col": 1,
+            "implementations": impls,
+            "declarations": decls,
+            "reqs": fn.get("reqs", []),
+            "provider": "fallback-c11-sdd",
+        }
+
+    if word in idx["structs"]:
+        st = idx["structs"][word]
+        return {
+            "found": True,
+            "symbol": word,
+            "kind": "Struct",
+            "target_file": st["file"],
+            "target_line": int(st["line"]),
+            "target_col": 1,
+            "implementations": [{"file": st["file"], "line": int(st["line"]), "signature": f"typedef struct {{ ... }} {word}"}],
+            "declarations": [],
+            "struct_info": st,
+            "provider": "fallback-c11-sdd",
+        }
+
+    for bucket, kind_label in (("enums", "Enum"), ("macros", "Macro"), ("predicates", "ACSL Predicate"), ("typedefs", "Typedef")):
+        if word in idx.get(bucket, {}):
+            item = idx[bucket][word]
+            return {
+                "found": True,
+                "symbol": word,
+                "kind": kind_label,
+                "target_file": item["file"],
+                "target_line": int(item["line"]),
+                "target_col": 1,
+                "implementations": [{"file": item["file"], "line": int(item["line"])}],
+                "declarations": [],
+                "detail": item,
+                "provider": "fallback-c11-sdd",
+            }
+
+    return {"found": False, "symbol": word, "implementations": [], "declarations": [], "provider": "fallback-c11-sdd"}
+
+
+def find_references(
+    rel_path: str = "",
+    content: str | None = None,
+    line: int = 1,
+    col: int = 1,
+    symbol: str | None = None,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """Find all references (implementations, declarations, calls, type uses) across the JANA codebase."""
+    norm_rel = ""
+    if rel_path:
+        target = resolve_repo_path(rel_path)
+        norm_rel = str(target.relative_to(REPO_ROOT)).replace("\\", "/")
+        if content is None and target.is_file():
+            content = target.read_text(encoding="utf-8", errors="replace")
+
+    word = (symbol or "").strip()
+    if not word and content is not None:
+        _, word, _ = _extract_word_at(content, line, col)
+    if not word:
+        return {"found": False, "symbol": "", "total_count": 0, "references": [], "provider": "fallback-c11-sdd"}
+
+    idx = build_project_symbol_index()
+    fn_info = idx["functions"].get(word, {})
+    impl_locs = {(x["file"], int(x["line"])) for x in fn_info.get("implementations", [])}
+    decl_locs = {(x["file"], int(x["line"])) for x in fn_info.get("declarations", [])}
+    st_info = idx["structs"].get(word)
+    st_locs = (
+        {(st_info["file"], int(st_info["line"])), (st_info["file"], int(st_info.get("end_line", st_info["line"])))}
+        if st_info
+        else set()
+    )
+    en_info = idx.get("enums", {}).get(word)
+    en_locs = (
+        {(en_info["file"], int(en_info["line"])), (en_info["file"], int(en_info.get("end_line", en_info["line"])))}
+        if en_info
+        else set()
+    )
+    td_info = idx.get("typedefs", {}).get(word)
+    td_loc = (td_info["file"], int(td_info["line"])) if td_info else None
+
+    word_re = re.compile(rf"\b{re.escape(word)}\b")
+    scan_dirs = ["include", "kernel", "posix", "shell", "drivers", "arch", "tests", "ide"]
+    refs: list[dict[str, Any]] = []
+    scan_cap = max(2000, limit * 10)
+
+    for folder in scan_dirs:
+        base = REPO_ROOT / folder
+        if not base.exists():
+            continue
+        for p in sorted(base.rglob("*")):
+            if not p.is_file() or p.suffix not in {".c", ".h", ".S"} or "__pycache__" in p.parts:
+                continue
+            rel = str(p.relative_to(REPO_ROOT)).replace("\\", "/")
+            text = p.read_text(encoding="utf-8", errors="replace")
+            if word not in text:
+                continue
+            for lno, ltxt in enumerate(text.splitlines(), start=1):
+                m = word_re.search(ltxt)
+                if not m:
+                    continue
+                role = "reference"
+                if (rel, lno) in impl_locs:
+                    role = "implementation"
+                elif (rel, lno) in decl_locs:
+                    role = "declaration"
+                elif (rel, lno) in st_locs:
+                    role = "struct_def"
+                elif (rel, lno) in en_locs:
+                    role = "enum_def"
+                elif (td_loc and (rel, lno) == td_loc) or ("typedef" in ltxt and word in ltxt):
+                    role = "type_def"
+                elif f"#define {word}" in ltxt:
+                    role = "macro_def"
+                refs.append(
+                    {
+                        "file": rel,
+                        "line": lno,
+                        "col": m.start() + 1,
+                        "role": role,
+                        "snippet": ltxt.strip()[:140],
+                    }
+                )
+                if len(refs) >= scan_cap:
+                    break
+            if len(refs) >= scan_cap:
+                break
+        if len(refs) >= scan_cap:
+            break
+
+    role_order = {
+        "implementation": 0,
+        "struct_def": 1,
+        "enum_def": 1,
+        "declaration": 2,
+        "macro_def": 3,
+        "type_def": 4,
+        "reference": 5,
+    }
+    refs.sort(key=lambda r: (role_order.get(r["role"], 9), r["file"], r["line"]))
+    total_found = len(refs)
+    return {
+        "found": total_found > 0,
+        "symbol": word,
+        "total_count": total_found,
+        "references": refs[:limit],
+        "provider": "fallback-c11-sdd",
+    }
+
+
+def search_symbols(query: str = "", kind: str = "all", limit: int = 120) -> dict[str, Any]:
+    """Global workspace symbol & struct browser across functions, structs, fields, enums, macros, predicates."""
+    idx = build_project_symbol_index()
+    q = query.strip().lower()
+    kfilter = (kind or "all").strip().lower()
+    results: list[dict[str, Any]] = []
+
+    if kfilter in {"all", "function", "functions"}:
+        for fname, fn in idx["functions"].items():
+            if q and q not in fname.lower() and q not in fn["signature"].lower() and q not in fn["file"].lower():
+                continue
+            impls = fn.get("implementations", [])
+            decls = fn.get("declarations", [])
+            results.append(
+                {
+                    "name": fname,
+                    "kind": "Function",
+                    "file": fn["file"],
+                    "line": fn["line"],
+                    "impl_file": impls[0]["file"] if impls else "",
+                    "impl_line": impls[0]["line"] if impls else 0,
+                    "decl_file": decls[0]["file"] if decls else "",
+                    "decl_line": decls[0]["line"] if decls else 0,
+                    "detail": fn["signature"],
+                    "reqs": fn.get("reqs", []),
+                }
+            )
+
+    if kfilter in {"all", "struct", "structs"}:
+        for sname, st in idx["structs"].items():
+            field_names = " ".join(f["name"] for f in st.get("fields", []))
+            if q and q not in sname.lower() and q not in field_names.lower() and q not in st["file"].lower():
+                continue
+            results.append(
+                {
+                    "name": sname,
+                    "kind": "Struct",
+                    "file": st["file"],
+                    "line": st["line"],
+                    "impl_file": st["file"],
+                    "impl_line": st["line"],
+                    "decl_file": st["file"],
+                    "decl_line": st["line"],
+                    "detail": f"typedef struct ({len(st['fields'])} fields)",
+                    "fields": st["fields"],
+                    "reqs": st.get("reqs", []),
+                }
+            )
+
+    if kfilter in {"all", "field", "fields"}:
+        for sname, st in idx["structs"].items():
+            for fld in st.get("fields", []):
+                full_name = f"{sname}.{fld['name']}"
+                if q and q not in fld["name"].lower() and q not in sname.lower():
+                    continue
+                results.append(
+                    {
+                        "name": full_name,
+                        "kind": "Field",
+                        "file": st["file"],
+                        "line": st["line"],
+                        "detail": f"{fld['type']} {fld['name']}",
+                    }
+                )
+
+    if kfilter in {"all", "enum", "enums"}:
+        for ename, en in idx.get("enums", {}).items():
+            if q and q not in ename.lower() and not any(q in v.lower() for v in en.get("enumerators", [])):
+                continue
+            results.append(
+                {
+                    "name": ename,
+                    "kind": "Enum",
+                    "file": en["file"],
+                    "line": en["line"],
+                    "detail": f"enum ({', '.join(en['enumerators'][:4])})",
+                    "enumerators": en["enumerators"],
+                }
+            )
+
+    if kfilter in {"all", "typedef", "typedefs"}:
+        for tname, td in idx.get("typedefs", {}).items():
+            if q and q not in tname.lower() and q not in td["underlying"].lower():
+                continue
+            results.append(
+                {
+                    "name": tname,
+                    "kind": "Typedef",
+                    "file": td["file"],
+                    "line": td["line"],
+                    "detail": f"typedef {td['underlying']} {tname}",
+                }
+            )
+
+    if kfilter in {"all", "macro", "macros"}:
+        for mname, mc in idx["macros"].items():
+            if q and q not in mname.lower() and q not in mc["value"].lower():
+                continue
+            results.append(
+                {
+                    "name": mname,
+                    "kind": "Macro",
+                    "file": mc["file"],
+                    "line": mc["line"],
+                    "detail": f"#define {mname} {mc['value']}",
+                }
+            )
+
+    if kfilter in {"all", "predicate", "predicates"}:
+        for pname, pr in idx["predicates"].items():
+            if q and q not in pname.lower():
+                continue
+            results.append(
+                {
+                    "name": pname,
+                    "kind": "ACSL Predicate",
+                    "file": pr["file"],
+                    "line": pr["line"],
+                    "detail": f"ACSL {pname}",
+                }
+            )
+
+    def rank_key(it: dict[str, Any]) -> tuple[int, int, str]:
+        nl = it["name"].lower()
+        if not q:
+            return (0, {"Struct": 0, "Function": 1, "Enum": 2, "ACSL Predicate": 3, "Macro": 4, "Field": 5}.get(it["kind"], 6), nl)
+        if nl == q:
+            return (0, len(nl), nl)
+        if nl.startswith(q):
+            return (1, len(nl), nl)
+        return (2, len(nl), nl)
+
+    results.sort(key=rank_key)
+    clamped = max(1, min(500, int(limit)))
+    return {
+        "query": query,
+        "kind": kind,
+        "total_count": len(results),
+        "counts": {
+            "functions": len(idx["functions"]),
+            "structs": len(idx["structs"]),
+            "enums": len(idx.get("enums", {})),
+            "typedefs": len(idx.get("typedefs", {})),
+            "macros": len(idx["macros"]),
+            "predicates": len(idx["predicates"]),
+        },
+        "items": results[:clamped],
+    }
 
 
 def save_document(rel_path: str, content: str, run_compiler: bool = False) -> dict[str, Any]:

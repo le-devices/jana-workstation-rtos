@@ -13,6 +13,7 @@ import http.server
 import json
 import mimetypes
 import pathlib
+import queue
 import sys
 import urllib.parse
 from typing import Any
@@ -115,10 +116,62 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                 length = int((qs.get("length") or ["64"])[0])
                 backend = (qs.get("backend") or ["native-rtos"])[0]
                 self._send_json(debug_engine.read_live_memory(target=target, length=length, backend=backend))
+            elif route == "/api/debug/threads":
+                backend = (qs.get("backend") or ["native-rtos"])[0]
+                self._send_json(debug_engine.get_threads_view(backend=backend))
+            elif route == "/api/debug/queues":
+                backend = (qs.get("backend") or ["native-rtos"])[0]
+                self._send_json(debug_engine.get_queues_view(backend=backend))
+            elif route == "/api/lsp/symbols":
+                q = (qs.get("q") or [""])[0]
+                kind = (qs.get("kind") or ["all"])[0]
+                limit = int((qs.get("limit") or ["120"])[0])
+                self._send_json(sdd_lsp.search_symbols(query=q, kind=kind, limit=limit))
+            elif route == "/api/debug/stream":
+                backend = (qs.get("backend") or ["native-rtos"])[0]
+                once = (qs.get("once") or ["0"])[0] == "1"
+                max_events = int((qs.get("count") or ["0"])[0])
+                self._handle_debug_sse(backend=backend, once=once, max_events=max_events)
             else:
                 self._send_json({"error": f"Unknown GET endpoint: {route}"}, status=404)
         except Exception as exc:
             self._send_json({"error": str(exc)}, status=400)
+
+    def _handle_debug_sse(self, backend: str = "native-rtos", once: bool = False, max_events: int = 0) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close" if (once or max_events > 0) else "keep-alive")
+        self.end_headers()
+        self.close_connection = True
+
+        def write_sse(ev_name: str, payload: dict[str, Any]) -> None:
+            msg = f"event: {ev_name}\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n".encode("utf-8")
+            self.wfile.write(msg)
+            self.wfile.flush()
+
+        sub_id, q = debug_engine.subscribe_events()
+        sent = 0
+        try:
+            init_st = debug_engine.get_debug_state(backend=backend)
+            write_sse("debug_state", init_st)
+            sent += 1
+            if once or (max_events > 0 and sent >= max_events):
+                return
+            while not getattr(self.server, "_jana_stopping", False):
+                try:
+                    ev_type, data = q.get(timeout=0.5)
+                    write_sse(ev_type, data)
+                    sent += 1
+                    if max_events > 0 and sent >= max_events:
+                        break
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            debug_engine.unsubscribe_events(sub_id)
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -155,6 +208,20 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                 line = int(body.get("line", 1))
                 col = int(body.get("col", 1))
                 self._send_json(sdd_lsp.goto_definition(rel, content=content, line=line, col=col))
+            elif route == "/api/lsp/implementation":
+                rel = str(body.get("path", ""))
+                content = body.get("content")
+                line = int(body.get("line", 1))
+                col = int(body.get("col", 1))
+                sym = body.get("symbol")
+                self._send_json(sdd_lsp.find_implementation(rel, content=content, line=line, col=col, symbol=sym))
+            elif route == "/api/lsp/references":
+                rel = str(body.get("path", ""))
+                content = body.get("content")
+                line = int(body.get("line", 1))
+                col = int(body.get("col", 1))
+                sym = body.get("symbol")
+                self._send_json(sdd_lsp.find_references(rel, content=content, line=line, col=col, symbol=sym))
             elif route == "/api/compile-commands":
                 self._send_json(sdd_lsp.generate_compile_commands())
             elif route == "/api/acrn/validate":
@@ -229,6 +296,7 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                         backend=str(body.get("backend", "native-rtos")),
                         mem_target=str(body.get("mem_target", "g_telemetry_samples")),
                         mem_len=int(body.get("mem_len", 64)),
+                        interval_ms=int(body["interval_ms"]) if body.get("interval_ms") is not None else None,
                     )
                 )
             elif route == "/api/debug/breakpoint":
@@ -237,6 +305,34 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                         action=str(body.get("action", "add")),
                         location=str(body.get("location", "")),
                         bp_id=int(body["id"]) if body.get("id") is not None else None,
+                        backend=str(body.get("backend", "native-rtos")),
+                    )
+                )
+            elif route == "/api/debug/watchpoint":
+                self._send_json(
+                    debug_engine.manage_watchpoint(
+                        action=str(body.get("action", "add")),
+                        expr=str(body.get("expr", "")),
+                        wp_id=int(body["id"]) if body.get("id") is not None else None,
+                        backend=str(body.get("backend", "native-rtos")),
+                    )
+                )
+            elif route == "/api/debug/thread-op":
+                self._send_json(
+                    debug_engine.thread_sync_op(
+                        action=str(body.get("action", "lock_mutex")),
+                        target_id=int(body.get("target_id", 0)),
+                        tid=int(body.get("tid", 0)),
+                        backend=str(body.get("backend", "native-rtos")),
+                    )
+                )
+            elif route == "/api/debug/queue-op":
+                self._send_json(
+                    debug_engine.queue_op(
+                        action=str(body.get("action", "mq_send")),
+                        index=int(body.get("index", 0)),
+                        payload=str(body.get("payload", "IDE_MSG")),
+                        prio=int(body.get("prio", 1)),
                         backend=str(body.get("backend", "native-rtos")),
                     )
                 )
@@ -295,8 +391,19 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
             self._send_json({"error": str(exc)}, status=400)
 
 
+class JanaThreadingServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    _jana_stopping = False
+
+    def shutdown(self) -> None:
+        self._jana_stopping = True
+        debug_engine._stop_runner()
+        super().shutdown()
+
+
 def create_server(host: str = "127.0.0.1", port: int = 8765) -> http.server.ThreadingHTTPServer:
-    return http.server.ThreadingHTTPServer((host, port), JanaStudioHandler)
+    return JanaThreadingServer((host, port), JanaStudioHandler)
 
 
 def main() -> int:

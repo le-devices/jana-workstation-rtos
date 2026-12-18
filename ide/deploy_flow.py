@@ -108,7 +108,10 @@ def ensure_native_tools_built(force: bool = False) -> dict[str, Any]:
         REPO_ROOT / "kernel" / "slot_loader.c",
         REPO_ROOT / "kernel" / "hm.c",
         REPO_ROOT / "kernel" / "power_mgr.c",
+        REPO_ROOT / "kernel" / "ivshmem_ipc.c",
         REPO_ROOT / "posix" / "posix_time.c",
+        REPO_ROOT / "posix" / "posix_pthread.c",
+        REPO_ROOT / "posix" / "posix_ipc.c",
         IDE_ROOT / "native" / "jana_debug_engine.c",
     ]
     if force or _needs_rebuild(DEBUG_ENGINE_BIN, debug_deps):

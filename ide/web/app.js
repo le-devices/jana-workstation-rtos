@@ -27,24 +27,92 @@ function escapeHtml(str) {
   return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function highlightCode(text, lang, focusLine) {
-  let html = escapeHtml(text);
-  html = html.replace(/(\/\*@[\s\S]*?\*\/|\/\/@[^\n]*)/g, '<span class="tok-acsl">$1</span>');
-  if (lang === "tlaplus") {
-    html = html.replace(/\b(MODULE|EXTENDS|CONSTANTS|VARIABLES|INVARIANT|PROPERTY|THEOREM|IF|THEN|ELSE|UNCHANGED|LET|IN)\b/g, '<span class="tok-tla">$1</span>');
-  } else {
-    html = html.replace(/\b(uint8_t|uint16_t|uint32_t|uint64_t|int32_t|int64_t|size_t|bool|void|static|inline|const|typedef|struct|enum|return|if|else|for|while|true|false)\b/g, '<span class="tok-kw">$1</span>');
+function getEditorGutterInfo() {
+  const bpLines = new Set();
+  const bps = (currentDebugState && currentDebugState.breakpoints) || [];
+  for (let i = 0; i < bps.length; i++) {
+    const bp = bps[i];
+    if (!bp.enabled || !bp.location || !currentFile) continue;
+    const prefix = currentFile + ":";
+    if (bp.location.startsWith(prefix)) {
+      const ln = Number(bp.location.slice(prefix.length));
+      if (Number.isFinite(ln) && ln > 0) bpLines.add(ln);
+    }
   }
-  return html
-    .split("\n")
-    .map((ln, idx) => {
-      const lineNo = idx + 1;
-      const cls = focusLine === lineNo ? "code-line line-focus" : "code-line";
-      return `<span class="${cls}" data-line="${lineNo}"><span class="ln-num">${lineNo}</span>${ln}</span>`;
-    })
-    .join("");
+  let pcLine = null;
+  const topFrame = currentDebugState && currentDebugState.call_stack && currentDebugState.call_stack[0];
+  if (topFrame && topFrame.file === currentFile && Number(topFrame.line) > 0) {
+    pcLine = Number(topFrame.line);
+  }
+  return { bpLines, pcLine };
 }
 
+function highlightCode(text, lang, focusLine) {
+  const rawLines = String(text).split("\n");
+  const out = new Array(rawLines.length);
+  const { bpLines, pcLine } = getEditorGutterInfo();
+  const kwRe = lang === "tlaplus"
+    ? /\b(MODULE|EXTENDS|CONSTANTS|VARIABLES|INVARIANT|PROPERTY|THEOREM|IF|THEN|ELSE|UNCHANGED|LET|IN)\b/g
+    : /\b(uint8_t|uint16_t|uint32_t|uint64_t|int32_t|int64_t|size_t|bool|void|static|inline|const|typedef|struct|enum|return|if|else|for|while|true|false)\b/g;
+  const kwCls = lang === "tlaplus" ? "tok-tla" : "tok-kw";
+  let inAcsl = false;
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const lineNo = i + 1;
+    const raw = rawLines[i];
+    let rendered = "";
+    if (lang !== "tlaplus") {
+      if (inAcsl) {
+        const endIdx = raw.indexOf("*/");
+        if (endIdx >= 0) {
+          rendered = `<span class="tok-acsl">${escapeHtml(raw.slice(0, endIdx + 2))}</span>` +
+            escapeHtml(raw.slice(endIdx + 2)).replace(kwRe, `<span class="${kwCls}">$1</span>`);
+          inAcsl = false;
+        } else {
+          rendered = `<span class="tok-acsl">${escapeHtml(raw)}</span>`;
+        }
+      } else {
+        const openIdx = raw.indexOf("/*@");
+        if (openIdx >= 0) {
+          const endIdx = raw.indexOf("*/", openIdx + 3);
+          if (endIdx >= 0) {
+            rendered = escapeHtml(raw.slice(0, openIdx)).replace(kwRe, `<span class="${kwCls}">$1</span>`) +
+              `<span class="tok-acsl">${escapeHtml(raw.slice(openIdx, endIdx + 2))}</span>` +
+              escapeHtml(raw.slice(endIdx + 2)).replace(kwRe, `<span class="${kwCls}">$1</span>`);
+          } else {
+            rendered = escapeHtml(raw.slice(0, openIdx)).replace(kwRe, `<span class="${kwCls}">$1</span>`) +
+              `<span class="tok-acsl">${escapeHtml(raw.slice(openIdx))}</span>`;
+            inAcsl = true;
+          }
+        } else {
+          rendered = escapeHtml(raw).replace(/(\/\/@[^\n]*)/g, '<span class="tok-acsl">$1</span>');
+          if (!raw.includes("//@")) {
+            rendered = rendered.replace(kwRe, `<span class="${kwCls}">$1</span>`);
+          }
+        }
+      }
+    } else {
+      rendered = escapeHtml(raw).replace(kwRe, `<span class="${kwCls}">$1</span>`);
+    }
+
+    const lineCls = ["code-line"];
+    if (focusLine === lineNo) lineCls.push("line-focus");
+    if (pcLine === lineNo) lineCls.push("line-pc");
+    const lnCls = bpLines.has(lineNo) ? "ln-num ln-bp" : "ln-num";
+    out[i] = `<span class="${lineCls.join(" ")}" data-line="${lineNo}"><span class="${lnCls}" title="Click to toggle breakpoint at L${lineNo}">${lineNo}</span>${rendered}</span>`;
+  }
+  return out.join("");
+}
+
+function refreshEditorGutter() {
+  const container = document.getElementById("code-container");
+  if (!currentFile || container.classList.contains("editing")) return;
+  const focusEl = document.querySelector("#code-highlight .code-line.line-focus");
+  const focusLine = focusEl ? Number(focusEl.dataset.line) : null;
+  document.getElementById("code-highlight").innerHTML = highlightCode(currentContent, currentLang, focusLine);
+}
+
+let projectFiles = [];
 let currentFile = "";
 let currentContent = "";
 let savedContent = "";
@@ -53,7 +121,22 @@ let currentAcrnModel = null;
 let acItems = [];
 let acIndex = 0;
 let acPrefixLen = 0;
+
 let currentDebugState = null;
+let prevRegisters = {};
+let diffRegisters = {};
+let dbgSourceCache = {};
+let activeDbgSubtab = "threads";
+let activeEdSubtab = "diags";
+let dbgEventSource = null;
+let pendingSseState = null;
+let sseRafScheduled = false;
+
+let palKind = "all";
+let palItems = [];
+let palIdx = 0;
+let symSearchTimer = null;
+let palSearchTimer = null;
 
 function switchTab(tabId) {
   document.querySelectorAll(".tab").forEach((b) => {
@@ -62,13 +145,42 @@ function switchTab(tabId) {
   document.querySelectorAll(".tab-pane").forEach((p) => {
     p.classList.toggle("active", p.id === "tab-" + tabId);
   });
-  if (tabId === "debug" && !currentDebugState) {
-    refreshDebugState();
+  if (tabId === "debug") {
+    if (!currentDebugState) {
+      refreshDebugState();
+    }
+    ensureDebugSse();
   }
 }
 
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+});
+
+function switchEditorSubtab(subId) {
+  activeEdSubtab = subId;
+  document.querySelectorAll("[data-edtab]").forEach((b) => b.classList.toggle("active", b.dataset.edtab === subId));
+  document.querySelectorAll(".ed-subpane").forEach((p) => p.classList.toggle("active", p.id === "ed-pane-" + subId));
+}
+
+document.querySelectorAll("[data-edtab]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    switchEditorSubtab(btn.dataset.edtab);
+    if (btn.dataset.edtab === "structs") runSymbolBrowser();
+  });
+});
+
+function switchDebugSubtab(subId) {
+  activeDbgSubtab = subId;
+  document.querySelectorAll("[data-dbgtab]").forEach((b) => b.classList.toggle("active", b.dataset.dbgtab === subId));
+  document.querySelectorAll(".dbg-subpane").forEach((p) => p.classList.toggle("active", p.id === "dbg-pane-" + subId));
+  if (currentDebugState) {
+    renderDebugActiveSubpane(currentDebugState);
+  }
+}
+
+document.querySelectorAll("[data-dbgtab]").forEach((btn) => {
+  btn.addEventListener("click", () => switchDebugSubtab(btn.dataset.dbgtab));
 });
 
 function setDirty(dirty) {
@@ -90,6 +202,7 @@ function updateCursorLabel() {
 
 async function loadProject() {
   const proj = await apiGet("/api/project");
+  projectFiles = proj.files || [];
   const lspPill = document.getElementById("pill-clangd");
   lspPill.textContent = proj.clangd_available ? "LSP: clangd active" : "LSP: C11/ACSL/TLA+ fallback";
   const bPill = document.getElementById("pill-boundary");
@@ -102,21 +215,28 @@ async function loadProject() {
 
   function renderFiles() {
     const q = filterEl.value.trim().toLowerCase();
+    const frag = document.createDocumentFragment();
+    const filtered = projectFiles.filter((f) => !q || f.path.toLowerCase().includes(q));
+    for (let i = 0; i < filtered.length; i++) {
+      const f = filtered[i];
+      const div = document.createElement("div");
+      div.className = "file-item";
+      div.dataset.openFile = f.path;
+      div.innerHTML = `<span>${escapeHtml(f.path)}</span><span class="tag ${f.scope === "public" ? "pub" : "cert"}">${f.license}</span>`;
+      frag.appendChild(div);
+    }
     listEl.innerHTML = "";
-    proj.files
-      .filter((f) => !q || f.path.toLowerCase().includes(q))
-      .forEach((f) => {
-        const div = document.createElement("div");
-        div.className = "file-item";
-        div.innerHTML = `<span>${escapeHtml(f.path)}</span><span class="tag ${f.scope === "public" ? "pub" : "cert"}">${f.license}</span>`;
-        div.onclick = () => openFile(f.path);
-        listEl.appendChild(div);
-      });
+    listEl.appendChild(frag);
   }
+
+  listEl.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-open-file]");
+    if (row) openFile(row.dataset.openFile);
+  });
 
   filterEl.addEventListener("input", renderFiles);
   renderFiles();
-  if (proj.files.length > 0) {
+  if (projectFiles.length > 0) {
     openFile("kernel/tsp_sched.c");
   }
 }
@@ -140,6 +260,14 @@ async function openFile(relPath, focusLine = null) {
   if (focusLine) {
     const lineEl = document.querySelector(`#code-highlight .code-line[data-line="${focusLine}"]`);
     if (lineEl) lineEl.scrollIntoView({ block: "center" });
+    const ed = document.getElementById("code-editor");
+    const lines = currentContent.split("\n");
+    let offset = 0;
+    for (let i = 0; i < Math.min(focusLine - 1, lines.length); i++) {
+      offset += lines[i].length + 1;
+    }
+    ed.selectionStart = ed.selectionEnd = offset;
+    updateCursorLabel();
   }
 }
 
@@ -245,6 +373,210 @@ async function triggerGotoDef() {
   }
 }
 
+async function triggerFindImpl(symbolOverride = null) {
+  if (!currentFile && !symbolOverride) return;
+  const { line, col } = getCursorLineCol();
+  const res = await apiPost("/api/lsp/implementation", {
+    path: currentFile,
+    content: currentContent,
+    line,
+    col,
+    symbol: symbolOverride,
+  });
+  switchEditorSubtab("xrefs");
+  const sum = document.getElementById("editor-xref-summary");
+  const list = document.getElementById("editor-xrefs");
+  if (!res.found) {
+    sum.className = "status-banner mb-sm status-err";
+    sum.textContent = `No implementation found for '${res.symbol || ""}'`;
+    list.innerHTML = "";
+    return;
+  }
+  sum.className = "status-banner mb-sm status-ok";
+  sum.textContent = `[${res.kind}] ${res.symbol} -> ${res.target_file}:${res.target_line} (${res.implementations.length} impl, ${res.declarations.length} decl)`;
+  const rows = [];
+  (res.implementations || []).forEach((im) => {
+    rows.push(`<div class="diag-item" data-file="${escapeHtml(im.file)}" data-line="${im.line}"><span class="tag pub">IMPL</span> ${escapeHtml(im.file)}:${im.line} — <code>${escapeHtml(im.signature || res.symbol)}</code></div>`);
+  });
+  (res.declarations || []).forEach((dc) => {
+    rows.push(`<div class="diag-item" data-file="${escapeHtml(dc.file)}" data-line="${dc.line}"><span class="tag">DECL</span> ${escapeHtml(dc.file)}:${dc.line} — <code>${escapeHtml(dc.signature || res.symbol)}</code></div>`);
+  });
+  if (res.struct_info && (res.struct_info.fields || []).length) {
+    rows.push(
+      `<div class="diag-item"><span class="tag boost">FIELDS</span> ` +
+        res.struct_info.fields.map((f) => `<code>${escapeHtml(f.type)} ${escapeHtml(f.name)}</code>`).join(" · ") +
+        `</div>`
+    );
+  }
+  list.innerHTML = rows.join("");
+  if (res.target_file) {
+    await openFile(res.target_file, res.target_line || 1);
+  }
+}
+
+async function triggerFindRefs(symbolOverride = null) {
+  if (!currentFile && !symbolOverride) return;
+  const { line, col } = getCursorLineCol();
+  const res = await apiPost("/api/lsp/references", {
+    path: currentFile,
+    content: currentContent,
+    line,
+    col,
+    symbol: symbolOverride,
+  });
+  switchEditorSubtab("xrefs");
+  const sum = document.getElementById("editor-xref-summary");
+  const list = document.getElementById("editor-xrefs");
+  if (!res.found) {
+    sum.className = "status-banner mb-sm status-err";
+    sum.textContent = `0 references found for '${res.symbol || ""}'`;
+    list.innerHTML = "";
+    return;
+  }
+  sum.className = "status-banner mb-sm status-ok";
+  sum.textContent = `${res.total_count} references found for '${res.symbol}' across JANA workspace`;
+  list.innerHTML = (res.references || [])
+    .map((r) => {
+      const cls = r.role === "implementation" ? "pub" : r.role === "struct_def" ? "boost" : "";
+      return `<div class="diag-item" data-file="${escapeHtml(r.file)}" data-line="${r.line}">` +
+        `<span class="tag ${cls}">${escapeHtml(r.role.toUpperCase())}</span> ` +
+        `${escapeHtml(r.file)}:${r.line} — <code>${escapeHtml(r.snippet)}</code></div>`;
+    })
+    .join("");
+}
+
+async function runSymbolBrowser() {
+  const q = document.getElementById("sym-search-input").value.trim();
+  const kind = document.getElementById("sym-kind-sel").value || "all";
+  const res = await apiGet(`/api/lsp/symbols?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kind)}&limit=100`);
+  const box = document.getElementById("sym-search-results");
+  box.innerHTML = (res.items || [])
+    .map((it) => {
+      const fieldsHtml = (it.fields || []).length
+        ? `<div style="color:#94a3b8;margin-top:2px">fields: ${it.fields.slice(0, 6).map((f) => escapeHtml(`${f.type} ${f.name}`)).join(", ")}${it.fields.length > 6 ? " ..." : ""}</div>`
+        : "";
+      return `<div class="diag-item" data-file="${escapeHtml(it.file)}" data-line="${it.line}">` +
+        `<div><span class="tag">${escapeHtml(it.kind)}</span> <strong>${escapeHtml(it.name)}</strong> ` +
+        `<span style="color:#94a3b8">@ ${escapeHtml(it.file)}:${it.line}</span></div>` +
+        `<div style="color:#bae6fd">${escapeHtml(it.detail || "")}</div>${fieldsHtml}</div>`;
+    })
+    .join("") || '<div class="diag-item">No matching symbols.</div>';
+}
+
+document.getElementById("sym-search-input").addEventListener("input", () => {
+  clearTimeout(symSearchTimer);
+  symSearchTimer = setTimeout(() => runSymbolBrowser().catch(() => {}), 140);
+});
+document.getElementById("sym-kind-sel").addEventListener("change", () => runSymbolBrowser().catch(() => {}));
+document.getElementById("sym-search-results").addEventListener("click", (e) => {
+  const row = e.target.closest("[data-file]");
+  if (row && row.dataset.file) openFile(row.dataset.file, Number(row.dataset.line || 1));
+});
+document.getElementById("editor-xrefs").addEventListener("click", (e) => {
+  const row = e.target.closest("[data-file]");
+  if (row && row.dataset.file) openFile(row.dataset.file, Number(row.dataset.line || 1));
+});
+
+/* ---------- Command Palette (Ctrl+K) ---------- */
+function openPalette() {
+  document.getElementById("cmd-palette-modal").style.display = "flex";
+  const inp = document.getElementById("palette-input");
+  inp.focus();
+  inp.select();
+  updatePaletteResults().catch(() => {});
+}
+function closePalette() {
+  document.getElementById("cmd-palette-modal").style.display = "none";
+}
+
+async function updatePaletteResults() {
+  const q = document.getElementById("palette-input").value.trim();
+  const ql = q.toLowerCase();
+  if (palKind === "file") {
+    palItems = projectFiles
+      .filter((f) => !ql || f.path.toLowerCase().includes(ql))
+      .slice(0, 60)
+      .map((f) => ({ name: f.path, kind: "File", file: f.path, line: 1, detail: `${f.license} (${f.size} B)` }));
+  } else {
+    const res = await apiGet(`/api/lsp/symbols?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(palKind)}&limit=60`);
+    palItems = res.items || [];
+    if (palKind === "all" && q) {
+      const fileHits = projectFiles
+        .filter((f) => f.path.toLowerCase().includes(ql))
+        .slice(0, 12)
+        .map((f) => ({ name: f.path, kind: "File", file: f.path, line: 1, detail: f.license }));
+      palItems = fileHits.concat(palItems).slice(0, 60);
+    }
+  }
+  palIdx = 0;
+  renderPaletteList();
+}
+
+function renderPaletteList() {
+  const box = document.getElementById("palette-results");
+  if (!palItems.length) {
+    box.innerHTML = '<div class="pal-item">No matches found.</div>';
+    return;
+  }
+  box.innerHTML = palItems
+    .map((it, idx) => {
+      const extra = (it.fields || []).length
+        ? `<div style="color:#94a3b8;font-size:10px">${it.fields.slice(0, 5).map((f) => escapeHtml(`${f.type} ${f.name}`)).join(" · ")}</div>`
+        : "";
+      return `<div class="pal-item ${idx === palIdx ? "active" : ""}" data-pal-idx="${idx}">` +
+        `<div style="min-width:0"><span class="tag">${escapeHtml(it.kind)}</span> <strong>${escapeHtml(it.name)}</strong>` +
+        `<div style="color:#bae6fd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(it.detail || "")}</div>${extra}</div>` +
+        `<span style="color:#94a3b8;white-space:nowrap">${escapeHtml(it.file)}:${it.line}</span></div>`;
+    })
+    .join("");
+}
+
+function activatePaletteItem(idx) {
+  const it = palItems[idx];
+  if (!it || !it.file) return;
+  closePalette();
+  switchTab("sdd");
+  openFile(it.file, Number(it.line || 1));
+}
+
+document.getElementById("btn-open-palette").onclick = openPalette;
+document.getElementById("palette-close").onclick = closePalette;
+document.getElementById("cmd-palette-modal").addEventListener("click", (e) => {
+  if (e.target.id === "cmd-palette-modal") closePalette();
+});
+document.querySelectorAll("[data-pal-kind]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    palKind = btn.dataset.palKind;
+    document.querySelectorAll("[data-pal-kind]").forEach((b) => b.classList.toggle("active", b.dataset.palKind === palKind));
+    updatePaletteResults().catch(() => {});
+  });
+});
+document.getElementById("palette-input").addEventListener("input", () => {
+  clearTimeout(palSearchTimer);
+  palSearchTimer = setTimeout(() => updatePaletteResults().catch(() => {}), 90);
+});
+document.getElementById("palette-input").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    palIdx = Math.min(palItems.length - 1, palIdx + 1);
+    renderPaletteList();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    palIdx = Math.max(0, palIdx - 1);
+    renderPaletteList();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    activatePaletteItem(palIdx);
+  } else if (e.key === "Escape") {
+    closePalette();
+  }
+});
+document.getElementById("palette-results").addEventListener("click", (e) => {
+  const row = e.target.closest("[data-pal-idx]");
+  if (row) activatePaletteItem(Number(row.dataset.palIdx));
+});
+
+/* ---------- Editor Save & Keyboard Shortcuts ---------- */
 async function saveCurrentFile() {
   if (!currentFile) return;
   const diagEl = document.getElementById("editor-diags");
@@ -287,6 +619,16 @@ codeEditor.addEventListener("keydown", (e) => {
     saveCurrentFile();
     return;
   }
+  if (e.key === "F12" && e.ctrlKey) {
+    e.preventDefault();
+    triggerFindImpl().catch(() => {});
+    return;
+  }
+  if (e.key === "F12" && e.shiftKey) {
+    e.preventDefault();
+    triggerFindRefs().catch(() => {});
+    return;
+  }
   if (e.key === "F12") {
     e.preventDefault();
     triggerGotoDef().catch(() => {});
@@ -310,9 +652,109 @@ codeEditor.addEventListener("keydown", (e) => {
   }
 });
 
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    openPalette();
+    return;
+  }
+  if (e.key === "Escape" && document.getElementById("cmd-palette-modal").style.display === "flex") {
+    closePalette();
+    return;
+  }
+  const dbgActive = document.getElementById("tab-debug").classList.contains("active");
+  if (!dbgActive) return;
+  if (e.key === "F5") {
+    e.preventDefault();
+    sendDebugControl("run");
+  } else if (e.key === "F6") {
+    e.preventDefault();
+    sendDebugControl("pause");
+  } else if (e.key === "F10") {
+    e.preventDefault();
+    sendDebugControl("step_over");
+  } else if (e.key === "F11" && e.shiftKey) {
+    e.preventDefault();
+    sendDebugControl("step_out");
+  } else if (e.key === "F11") {
+    e.preventDefault();
+    sendDebugControl("step_into");
+  }
+});
+
 document.getElementById("autocomplete-popup").addEventListener("click", (e) => {
   const row = e.target.closest("[data-ac-idx]");
   if (row) applyAutocomplete(Number(row.dataset.acIdx));
+});
+
+function syncHighlightClickCursor(e) {
+  const lineEl = e.target.closest(".code-line");
+  if (!lineEl) return null;
+  const lineNo = Number(lineEl.dataset.line || 1);
+  let colNo = 1;
+  try {
+    let range = null;
+    if (document.caretRangeFromPoint) {
+      range = document.caretRangeFromPoint(e.clientX, e.clientY);
+    } else if (document.caretPositionFromPoint) {
+      const posObj = document.caretPositionFromPoint(e.clientX, e.clientY);
+      if (posObj) {
+        range = document.createRange();
+        range.setStart(posObj.offsetNode, posObj.offset);
+      }
+    }
+    if (range && lineEl.contains(range.startContainer)) {
+      const r2 = document.createRange();
+      r2.setStart(lineEl, 0);
+      r2.setEnd(range.startContainer, range.startOffset);
+      const lnTxt = String(lineNo);
+      const prefixText = r2.toString();
+      const afterLn = prefixText.startsWith(lnTxt) ? prefixText.slice(lnTxt.length) : prefixText;
+      colNo = Math.max(1, afterLn.length + 1);
+    }
+  } catch (_) {}
+
+  const lines = currentContent.split("\n");
+  let offset = 0;
+  for (let i = 0; i < Math.min(lineNo - 1, lines.length); i++) {
+    offset += lines[i].length + 1;
+  }
+  const lineLen = (lines[lineNo - 1] || "").length;
+  offset += Math.min(colNo - 1, lineLen);
+  const ed = document.getElementById("code-editor");
+  ed.selectionStart = ed.selectionEnd = offset;
+  updateCursorLabel();
+  return { line: lineNo, col: colNo };
+}
+
+document.getElementById("code-highlight").addEventListener("click", async (e) => {
+  const lnEl = e.target.closest(".ln-num");
+  if (lnEl && currentFile) {
+    const line = Number(lnEl.parentElement.dataset.line || 1);
+    const loc = `${currentFile}:${line}`;
+    const existing = ((currentDebugState && currentDebugState.breakpoints) || []).find((b) => b.location === loc);
+    const hoverBox = document.getElementById("editor-hover-box");
+    hoverBox.style.display = "block";
+    try {
+      if (existing) {
+        await apiPost("/api/debug/breakpoint", { action: "remove", id: existing.id, backend: "native-rtos" });
+        hoverBox.textContent = `Breakpoint #${existing.id} removed at ${loc}`;
+      } else {
+        await apiPost("/api/debug/breakpoint", { action: "add", location: loc, backend: "native-rtos" });
+        hoverBox.textContent = `Breakpoint added at ${loc}`;
+      }
+      await refreshDebugState();
+      refreshEditorGutter();
+    } catch (err) {
+      hoverBox.textContent = `Breakpoint error: ${err.message}`;
+    }
+    return;
+  }
+
+  const pos = syncHighlightClickCursor(e);
+  if (pos && (e.ctrlKey || e.metaKey)) {
+    triggerFindImpl().catch(() => {});
+  }
 });
 
 document.getElementById("btn-toggle-edit").onclick = () => {
@@ -321,7 +763,9 @@ document.getElementById("btn-toggle-edit").onclick = () => {
   document.getElementById("btn-toggle-edit").textContent = isEditing ? "View Highlighted" : "Edit Source";
   if (!isEditing) {
     hideAutocomplete();
-    document.getElementById("code-highlight").innerHTML = highlightCode(currentContent, currentLang, null);
+    requestAnimationFrame(() => {
+      document.getElementById("code-highlight").innerHTML = highlightCode(currentContent, currentLang, null);
+    });
   } else {
     codeEditor.focus();
   }
@@ -329,6 +773,8 @@ document.getElementById("btn-toggle-edit").onclick = () => {
 document.getElementById("btn-complete").onclick = () => triggerAutocomplete().catch(() => {});
 document.getElementById("btn-hover").onclick = () => triggerHover().catch(() => {});
 document.getElementById("btn-goto-def").onclick = () => triggerGotoDef().catch(() => {});
+document.getElementById("btn-find-impl").onclick = () => triggerFindImpl().catch(() => {});
+document.getElementById("btn-find-refs").onclick = () => triggerFindRefs().catch(() => {});
 document.getElementById("btn-save-file").onclick = () => saveCurrentFile();
 
 document.getElementById("editor-diags").addEventListener("click", (e) => {
@@ -389,6 +835,7 @@ document.getElementById("btn-gen-ch").onclick = async () => {
   );
 };
 
+/* ---------- TAB 2: ACRN ---------- */
 async function loadAcrnProfiles(idx) {
   const data = await apiGet("/api/acrn");
   const p = data.profiles[idx] || data.profiles[0];
@@ -473,6 +920,7 @@ document.getElementById("btn-acrn-build").onclick = async () => {
   }
 };
 
+/* ---------- TAB 3: Verification ---------- */
 document.querySelectorAll("[data-verify]").forEach((btn) => {
   btn.addEventListener("click", async () => {
     const tool = btn.dataset.verify;
@@ -514,6 +962,7 @@ document.getElementById("btn-export-cert").onclick = async () => {
   document.getElementById("verify-raw").textContent = JSON.stringify(res, null, 2);
 };
 
+/* ---------- TAB 4: TSP & Live HM ---------- */
 const WIN_COLORS = ["#38bdf8", "#4ade80", "#fbbf24", "#c084fc", "#f472b6", "#fb7185", "#a3e635", "#2dd4bf"];
 
 function renderTimeline(val) {
@@ -660,6 +1109,7 @@ document.getElementById("btn-run-qemu").onclick = async () => {
   document.getElementById("debug-out").textContent = res.output || JSON.stringify(res, null, 2);
 };
 
+/* ---------- TAB 5: Shell & Deploy ---------- */
 function renderSlots(slots) {
   document.getElementById("slot-table-view").innerHTML = (slots || [])
     .map((s) => `<div class="diag-item">Slot ${s.slot_id}: ${s.state} | base=${s.phys_base} | scrub=${s.scrub_count} | zero=${s.backing_all_zero}</div>`)
@@ -708,7 +1158,7 @@ document.getElementById("btn-run-ipc").onclick = async () => {
   document.getElementById("ipc-out").textContent = JSON.stringify(res, null, 2);
 };
 
-/* ---------- TAB 6: LIVE DEBUGGER, VARIABLE/ARRAY INSPECTOR & MEMORY DUMP ---------- */
+/* ---------- TAB 6: LIVE DEBUGGER v3 (EXEC CONTROL, THREADS, QUEUES, WATCHPOINTS, SSE) ---------- */
 
 function formatMemoryDump(memObj) {
   if (!memObj || !memObj.rows) return "No memory data";
@@ -778,6 +1228,12 @@ function renderArraySvg(arr) {
     `</svg>`;
 }
 
+function getActiveEditExpr() {
+  const act = document.activeElement;
+  if (!act) return null;
+  return act.getAttribute("data-var-inp") || act.getAttribute("data-arr-inp") || null;
+}
+
 function renderSelectedArray() {
   if (!currentDebugState || !(currentDebugState.arrays || []).length) return;
   const sel = document.getElementById("dbg-array-select");
@@ -788,6 +1244,7 @@ function renderSelectedArray() {
 
   renderArraySvg(arr);
 
+  if (getActiveEditExpr()) return;
   const thead = document.getElementById("dbg-array-thead");
   const tbody = document.getElementById("dbg-array-tbody");
   if (!arr.is_struct_array) {
@@ -822,7 +1279,7 @@ function renderSelectedArray() {
 }
 
 function renderVariablesTable() {
-  if (!currentDebugState) return;
+  if (!currentDebugState || getActiveEditExpr()) return;
   const q = (document.getElementById("dbg-var-filter").value || "").trim().toLowerCase();
   const tbody = document.getElementById("dbg-var-tbody");
   tbody.innerHTML = (currentDebugState.variables || [])
@@ -844,15 +1301,232 @@ function renderVariablesTable() {
     .join("");
 }
 
+function renderThreadsPane(st) {
+  const th = st.threads || {};
+  document.getElementById("dbg-threads-meta").textContent =
+    `Partition ${th.partition_id ?? 0} · Selected TID ${th.selected_tid ?? 0} · Threads=${th.thread_count ?? 0}`;
+
+  document.getElementById("dbg-threads-tbody").innerHTML = (th.threads || [])
+    .map((t) => {
+      const stCls = t.state === "READY" ? "pub" : t.state === "BLOCKED" ? "cert" : "";
+      const boostTag = t.boosted ? ` <span class="tag boost">PRIO_PROTECT &uarr;</span>` : "";
+      const runTag = t.running_selected ? `<span class="tag running">SELECTED</span>` : `<span class="tag">QUEUED</span>`;
+      return `<tr>` +
+        `<td>T${t.tid}</td>` +
+        `<td><strong>${escapeHtml(t.name)}</strong></td>` +
+        `<td><span class="tag ${stCls}">${escapeHtml(t.state)}</span></td>` +
+        `<td>${t.base_priority}</td>` +
+        `<td><strong>${t.effective_priority}</strong>${boostTag}</td>` +
+        `<td>${t.held_mutex_count}</td>` +
+        `<td>${runTag}</td>` +
+        `</tr>`;
+    })
+    .join("") || '<tr><td colspan="7">No POSIX threads initialized.</td></tr>';
+
+  document.getElementById("dbg-mutexes-tbody").innerHTML = (th.mutexes || [])
+    .map((m) => {
+      const selTid = Number((document.getElementById("dbg-mtx-tid") || {}).value || 1);
+      const btn = m.locked
+        ? `<button class="btn-xs" data-mtx-op="unlock_mutex" data-mtx-id="${m.mid}" data-mtx-tid="${m.owner_tid}">Unlock (T${m.owner_tid})</button>`
+        : `<button class="btn-xs" data-mtx-op="lock_mutex" data-mtx-id="${m.mid}" data-mtx-tid="${selTid}">Lock as T${selTid}</button>`;
+      return `<tr>` +
+        `<td>M${m.mid} (${escapeHtml(m.name)})</td>` +
+        `<td>${escapeHtml(m.protocol)}<br/><span style="color:#94a3b8">ceil=${m.prioceiling}</span></td>` +
+        `<td>${m.locked ? `<span class="tag brk">LOCKED T${m.owner_tid}</span>` : `<span class="tag pub">FREE</span>`}</td>` +
+        `<td>${btn}</td>` +
+        `</tr>`;
+    })
+    .join("") || '<tr><td colspan="4">No mutexes.</td></tr>';
+
+  document.getElementById("dbg-sems-tbody").innerHTML = (th.semaphores || [])
+    .map((s) =>
+      `<tr>` +
+      `<td>S${s.sid}</td>` +
+      `<td>${escapeHtml(s.name)}</td>` +
+      `<td><strong>${s.value}</strong> / ${s.max_value}</td>` +
+      `<td><button class="btn-xs" data-sem-op="sem_post" data-sem-id="${s.sid}">+ Post</button> ` +
+      `<button class="btn-xs" data-sem-op="sem_trywait" data-sem-id="${s.sid}">- Wait</button></td>` +
+      `</tr>`
+    )
+    .join("") || '<tr><td colspan="4">No semaphores.</td></tr>';
+}
+
+function renderQueuesPane(st) {
+  const q = st.queues || {};
+  const cards = [];
+
+  (q.mq || []).forEach((mq) => {
+    const pct = mq.maxmsg ? Math.round((mq.used / mq.maxmsg) * 100) : 0;
+    const msgRows = (mq.messages || [])
+      .map((m) => `<div class="q-msg-row">[#${m.slot} p=${m.prio} ${m.len}B] "${escapeHtml(m.ascii)}" <span style="color:#64748b">${escapeHtml(m.hex)}</span></div>`)
+      .join("") || '<div class="q-msg-row" style="color:#64748b">(empty queue)</div>';
+    cards.push(
+      `<div class="q-card">` +
+      `<div class="q-card-hdr"><span>MQ ${escapeHtml(mq.name)} (fd=${mq.mqdes})</span><span class="tag">${mq.used}/${mq.maxmsg}</span></div>` +
+      `<div class="q-bar"><div class="q-bar-fill" style="width:${pct}%"></div></div>` +
+      `<div style="color:#94a3b8;margin-bottom:4px">head=${mq.head} tail=${mq.tail} msgsize=${mq.msgsize}B</div>` +
+      msgRows +
+      `</div>`
+    );
+  });
+
+  if (q.spsc && q.spsc.capacity) {
+    const sp = q.spsc;
+    const pct = Math.round(((sp.used || 0) / sp.capacity) * 100);
+    const msgRows = (sp.messages || [])
+      .slice(-4)
+      .map((m) => `<div class="q-msg-row">[#${m.slot}] P${m.src_part}&rarr;P${m.dst_part} tag=${m.tag} val=${m.payload}</div>`)
+      .join("") || '<div class="q-msg-row" style="color:#64748b">(empty ring)</div>';
+    cards.push(
+      `<div class="q-card">` +
+      `<div class="q-card-hdr"><span>SPSC Ring (C${sp.producer_core}&rarr;C${sp.consumer_core})</span><span class="tag pub">${sp.used}/${sp.capacity}</span></div>` +
+      `<div class="q-bar"><div class="q-bar-fill" style="width:${pct}%"></div></div>` +
+      `<div style="color:#94a3b8;margin-bottom:4px">head=${sp.head} tail=${sp.tail} (lock-free 64B)</div>` +
+      msgRows +
+      `</div>`
+    );
+  }
+
+  if (q.ivshmem && q.ivshmem.capacity) {
+    const iv = q.ivshmem;
+    const pct = Math.round(((iv.r2l_used || 0) / iv.capacity) * 100);
+    const r2lRows = (iv.r2l_messages || [])
+      .slice(-3)
+      .map((m) => `<div class="q-msg-row">R&rarr;L [seq=${m.seq}] "${escapeHtml(m.text)}"</div>`)
+      .join("");
+    const l2rRows = (iv.l2r_messages || [])
+      .slice(-2)
+      .map((m) => `<div class="q-msg-row">L&rarr;R [seq=${m.seq}] "${escapeHtml(m.text)}"</div>`)
+      .join("");
+    cards.push(
+      `<div class="q-card">` +
+      `<div class="q-card-hdr"><span>IVSHMEM Wire (${escapeHtml(iv.magic)})</span><span class="tag pub">R2L ${iv.r2l_used} | L2R ${iv.l2r_used}</span></div>` +
+      `<div class="q-bar"><div class="q-bar-fill" style="width:${pct}%"></div></div>` +
+      `<div style="color:#94a3b8;margin-bottom:4px">rtos_hb=${iv.rtos_heartbeat} linux_hb=${iv.linux_heartbeat}</div>` +
+      (r2lRows + l2rRows || '<div class="q-msg-row" style="color:#64748b">(idle)</div>') +
+      `</div>`
+    );
+  }
+
+  document.getElementById("dbg-queues-cards").innerHTML = cards.join("") || '<div class="diag-item">No active queues.</div>';
+
+  document.getElementById("dbg-shm-list").innerHTML = (q.shm || [])
+    .map((s) => `<div class="diag-item">fd=${s.fd} <strong>${escapeHtml(s.name)}</strong> @ ${escapeHtml(s.phys_base)} (${s.size_bytes}B, maps=${s.map_count})</div>`)
+    .join("") || '<div class="diag-item">No SHM regions mapped.</div>';
+
+  document.getElementById("dbg-caps-list").innerHTML = (q.ipc_caps || [])
+    .map((c) => `<div class="diag-item">CH#${c.channel_id}: P${c.sender_partition} &rarr; P${c.receiver_partition} <span class="tag pub">${escapeHtml(c.rights)}</span></div>`)
+    .join("") || '<div class="diag-item">No IPC capabilities.</div>';
+}
+
+function renderTimelinePane(st) {
+  const tl = st.timeline || [];
+  document.getElementById("dbg-timeline-tbody").innerHTML = tl
+    .slice()
+    .reverse()
+    .map(
+      (e) =>
+        `<tr><td>#${e.seq}</td><td>${e.tick}</td><td>C${e.core}/P${e.partition}</td>` +
+        `<td><span class="tag">${escapeHtml(e.event)}</span></td>` +
+        `<td>${escapeHtml(e.func)}()</td><td>${escapeHtml(e.detail)}</td></tr>`
+    )
+    .join("");
+}
+
+function renderDebugActiveSubpane(st) {
+  if (activeDbgSubtab === "threads") {
+    renderThreadsPane(st);
+  } else if (activeDbgSubtab === "queues") {
+    renderQueuesPane(st);
+  } else if (activeDbgSubtab === "vars") {
+    renderVariablesTable();
+    const sel = document.getElementById("dbg-array-select");
+    const prevIdx = sel.value || "0";
+    if (!getActiveEditExpr()) {
+      sel.innerHTML = (st.arrays || [])
+        .map((a, idx) => `<option value="${idx}">${escapeHtml(a.name)} [${escapeHtml(a.c_type)}, ${a.size_bytes}B]</option>`)
+        .join("");
+      if (Number(prevIdx) < (st.arrays || []).length) sel.value = prevIdx;
+    }
+    renderSelectedArray();
+  } else if (activeDbgSubtab === "memory") {
+    if (st.memory) {
+      document.getElementById("dbg-mem-dump").textContent = formatMemoryDump(st.memory);
+    }
+    renderTimelinePane(st);
+  }
+}
+
+async function renderDbgSourcePreview(st) {
+  const box = document.getElementById("dbg-src-preview");
+  if (!box) return;
+  const top = st && st.call_stack && st.call_stack[0];
+  if (!top || !top.file || !top.line) {
+    box.textContent = "No active RTOS source frame.";
+    return;
+  }
+  const rel = top.file;
+  const targetLine = Number(top.line);
+  try {
+    if (!dbgSourceCache[rel]) {
+      const res = await apiGet("/api/file?path=" + encodeURIComponent(rel));
+      dbgSourceCache[rel] = (res.content || "").split("\n");
+    }
+    const lines = dbgSourceCache[rel] || [];
+    const start = Math.max(1, targetLine - 2);
+    const end = Math.min(lines.length, targetLine + 3);
+    const html = [];
+    for (let ln = start; ln <= end; ln++) {
+      const isPc = ln === targetLine;
+      const arrow = isPc ? "=> " : "   ";
+      html.push(
+        `<span class="dbg-src-line ${isPc ? "dbg-src-pc" : ""}">${arrow}${String(ln).padStart(4, " ")} | ${escapeHtml(lines[ln - 1] || "")}</span>`
+      );
+    }
+    box.innerHTML = html.join("");
+  } catch (_) {
+    box.textContent = `${rel}:${targetLine}`;
+  }
+}
+
+function setDbgBanner(msg, isErr = false) {
+  const banner = document.getElementById("dbg-status-banner");
+  if (!banner) return;
+  banner.className = "status-banner mt-sm" + (isErr ? " status-err" : "");
+  banner.textContent = msg;
+}
+
 function renderDebugState(st) {
   currentDebugState = st;
+  const sState = st.session_state || "PAUSED";
   const badge = document.getElementById("dbg-session-badge");
-  badge.textContent = st.session_state || "PAUSED";
-  badge.className = "tag " + (st.session_state === "STOPPED" ? "cert" : "pub");
+  badge.textContent = sState;
+  badge.className = "tag " + (
+    sState === "RUNNING" ? "running" :
+    sState === "WATCHPOINT" ? "watch" :
+    sState === "BREAKPOINT" ? "brk" :
+    sState === "STOPPED" ? "cert" : "pub"
+  );
+
+  const mini = document.getElementById("dbg-mini-pill");
+  mini.textContent = `RTOS: ${sState} · t=${st.tick}`;
+  mini.className = "pill " + (
+    sState === "RUNNING" ? "pill-running" :
+    sState === "WATCHPOINT" ? "pill-watch" :
+    sState === "BREAKPOINT" ? "pill-break" : ""
+  );
+
   document.getElementById("dbg-tick-badge").textContent =
-    `tick=${st.tick} | phase=${st.phase} | core=${st.active_core} | part=${st.active_partition}`;
-  document.getElementById("dbg-status-banner").textContent =
-    `Backend: ${st.backend} | RIP=${(st.registers || {}).rip || ""} (${(st.rip_symbol || {}).symbol || ""}) | gdb=${st.gdb_available} | addr2line=${st.addr2line_available}`;
+    `tick=${st.tick} | phase=${st.phase} (depth=${st.call_depth ?? 0}) | core=${st.active_core} | part=${st.active_partition}`;
+  setDbgBanner(
+    `Backend: ${st.backend} | RIP=${(st.registers || {}).rip || ""} (${(st.rip_symbol || {}).symbol || ""}) | gdb=${st.gdb_available} | addr2line=${st.addr2line_available}`,
+    false
+  );
+
+  document.getElementById("dbg-timeline-strip").innerHTML = (st.timeline || [])
+    .slice(-10)
+    .map((e) => `<span class="tl-chip ev-${escapeHtml(e.event)}" title="${escapeHtml(e.detail)}">t${e.tick} ${escapeHtml(e.event)} · ${escapeHtml(e.func)}</span>`)
+    .join("");
 
   document.getElementById("dbg-bp-list").innerHTML = (st.breakpoints || [])
     .map(
@@ -863,6 +1537,15 @@ function renderDebugState(st) {
     )
     .join("") || '<div class="diag-item">No breakpoints set.</div>';
 
+  document.getElementById("dbg-wp-list").innerHTML = (st.watchpoints || [])
+    .map(
+      (wp) =>
+        `<div class="diag-item" style="display:flex;justify-content:space-between;align-items:center">` +
+        `<span>W#${wp.id} <strong>${escapeHtml(wp.expr)}</strong> (${escapeHtml(wp.old_value)}&rarr;${escapeHtml(wp.new_value)}, hits=${wp.hit_count})</span>` +
+        `<span><button class="btn-xs" data-wp-toggle="${wp.id}">Toggle</button> <button class="btn-xs" data-wp-del="${wp.id}">Del</button></span></div>`
+    )
+    .join("") || '<div class="diag-item">No data watchpoints set.</div>';
+
   document.getElementById("dbg-callstack").innerHTML = (st.call_stack || [])
     .map(
       (f) =>
@@ -872,23 +1555,22 @@ function renderDebugState(st) {
     .join("");
 
   const regs = st.registers || {};
-  document.getElementById("dbg-registers").innerHTML = Object.keys(regs)
-    .map((k) => `<div class="diag-item">${escapeHtml(k.toUpperCase())}: ${escapeHtml(regs[k])}</div>`)
-    .join("");
-
-  renderVariablesTable();
-
-  const sel = document.getElementById("dbg-array-select");
-  const prevIdx = sel.value || "0";
-  sel.innerHTML = (st.arrays || [])
-    .map((a, idx) => `<option value="${idx}">${escapeHtml(a.name)} [${escapeHtml(a.c_type)}, ${a.size_bytes}B]</option>`)
-    .join("");
-  if (Number(prevIdx) < (st.arrays || []).length) sel.value = prevIdx;
-  renderSelectedArray();
-
-  if (st.memory) {
-    document.getElementById("dbg-mem-dump").textContent = formatMemoryDump(st.memory);
+  const regKeys = Object.keys(regs);
+  const regsChanged = regKeys.some((k) => prevRegisters[k] !== regs[k]);
+  if (regsChanged && Object.keys(prevRegisters).length > 0) {
+    diffRegisters = Object.assign({}, prevRegisters);
   }
+  document.getElementById("dbg-registers").innerHTML = regKeys
+    .map((k) => {
+      const changed = diffRegisters[k] && diffRegisters[k] !== regs[k];
+      return `<div class="reg-cell ${changed ? "reg-changed" : ""}"><span>${escapeHtml(k.toUpperCase())}</span><span>${escapeHtml(regs[k])}</span></div>`;
+    })
+    .join("");
+  prevRegisters = Object.assign({}, regs);
+
+  renderDbgSourcePreview(st);
+  renderDebugActiveSubpane(st);
+  refreshEditorGutter();
 }
 
 function getDebugParams() {
@@ -896,19 +1578,74 @@ function getDebugParams() {
     backend: document.getElementById("dbg-backend-sel").value || "native-rtos",
     mem_target: document.getElementById("dbg-mem-target").value.trim() || "g_telemetry_samples",
     mem_len: Number(document.getElementById("dbg-mem-len").value || 64),
+    interval_ms: Number(document.getElementById("dbg-interval-sel").value || 250),
+  };
+}
+
+function ensureDebugSse() {
+  const { backend } = getDebugParams();
+  const sseBadge = document.getElementById("dbg-sse-badge");
+  if (backend !== "native-rtos" || typeof EventSource === "undefined") {
+    if (dbgEventSource) {
+      dbgEventSource.close();
+      dbgEventSource = null;
+    }
+    sseBadge.textContent = "SSE: OFF";
+    sseBadge.className = "tag";
+    return;
+  }
+  if (dbgEventSource) return;
+
+  dbgEventSource = new EventSource(`/api/debug/stream?backend=${encodeURIComponent(backend)}`);
+  dbgEventSource.onopen = () => {
+    sseBadge.textContent = "SSE: LIVE";
+    sseBadge.className = "tag pub";
+  };
+  dbgEventSource.addEventListener("debug_state", (ev) => {
+    try {
+      pendingSseState = JSON.parse(ev.data);
+      if (!sseRafScheduled) {
+        sseRafScheduled = true;
+        requestAnimationFrame(() => {
+          sseRafScheduled = false;
+          if (pendingSseState) {
+            renderDebugState(pendingSseState);
+            pendingSseState = null;
+          }
+        });
+      }
+    } catch (_) {}
+  });
+  dbgEventSource.onerror = () => {
+    sseBadge.textContent = "SSE: RECONNECTING";
+    sseBadge.className = "tag brk";
   };
 }
 
 async function refreshDebugState() {
   const { backend, mem_target, mem_len } = getDebugParams();
   document.getElementById("dbg-gdb-bar").style.display = backend === "gdb-mi2" ? "flex" : "none";
-  const st = await apiGet(`/api/debug/state?backend=${encodeURIComponent(backend)}&mem_target=${encodeURIComponent(mem_target)}&mem_len=${mem_len}`);
-  if (backend === "gdb-mi2" && !st.session_active) {
-    document.getElementById("dbg-status-banner").textContent = st.message || JSON.stringify(st);
-    document.getElementById("dbg-session-badge").textContent = st.session_state || "DISCONNECTED";
-    return;
+  try {
+    const st = await apiGet(`/api/debug/state?backend=${encodeURIComponent(backend)}&mem_target=${encodeURIComponent(mem_target)}&mem_len=${mem_len}`);
+    if (backend === "gdb-mi2" && !st.session_active) {
+      setDbgBanner(st.message || JSON.stringify(st), false);
+      document.getElementById("dbg-session-badge").textContent = st.session_state || "DISCONNECTED";
+      return;
+    }
+    renderDebugState(st);
+  } catch (err) {
+    setDbgBanner(`Debug state error: ${err.message}`, true);
   }
-  renderDebugState(st);
+}
+
+async function sendDebugControl(action) {
+  const { backend, mem_target, mem_len, interval_ms } = getDebugParams();
+  try {
+    const st = await apiPost("/api/debug/control", { action, backend, mem_target, mem_len, interval_ms });
+    renderDebugState(st);
+  } catch (err) {
+    setDbgBanner(`Control '${action}' failed: ${err.message}`, true);
+  }
 }
 
 async function handleLiveWrite(expr, valueStr) {
@@ -954,49 +1691,92 @@ document.getElementById("dbg-gdb-connect").onclick = async () => {
   }
 };
 
-document.getElementById("dbg-btn-step").onclick = async () => {
-  const { backend, mem_target, mem_len } = getDebugParams();
-  renderDebugState(await apiPost("/api/debug/control", { action: "step", backend, mem_target, mem_len }));
-};
-document.getElementById("dbg-btn-continue").onclick = async () => {
-  const { backend, mem_target, mem_len } = getDebugParams();
-  renderDebugState(await apiPost("/api/debug/control", { action: "continue", backend, mem_target, mem_len }));
-};
-document.getElementById("dbg-btn-reset").onclick = async () => {
-  const { backend, mem_target, mem_len } = getDebugParams();
-  renderDebugState(await apiPost("/api/debug/control", { action: "reset", backend, mem_target, mem_len }));
-};
-document.getElementById("dbg-btn-stop").onclick = async () => {
-  const { backend, mem_target, mem_len } = getDebugParams();
-  renderDebugState(await apiPost("/api/debug/control", { action: "stop", backend, mem_target, mem_len }));
-};
+document.getElementById("dbg-btn-run").onclick = () => sendDebugControl("run");
+document.getElementById("dbg-btn-pause").onclick = () => sendDebugControl("pause");
+document.getElementById("dbg-btn-step").onclick = () => sendDebugControl("step_over");
+document.getElementById("dbg-btn-step-into").onclick = () => sendDebugControl("step_into");
+document.getElementById("dbg-btn-step-out").onclick = () => sendDebugControl("step_out");
+document.getElementById("dbg-btn-continue").onclick = () => sendDebugControl("continue");
+document.getElementById("dbg-btn-reset").onclick = () => sendDebugControl("reset");
+document.getElementById("dbg-btn-stop").onclick = () => sendDebugControl("stop");
 document.getElementById("dbg-btn-refresh").onclick = () => refreshDebugState();
-document.getElementById("dbg-backend-sel").onchange = () => refreshDebugState();
+document.getElementById("dbg-backend-sel").onchange = () => {
+  ensureDebugSse();
+  refreshDebugState();
+};
 document.getElementById("dbg-var-filter").oninput = () => renderVariablesTable();
 document.getElementById("dbg-array-select").onchange = () => renderSelectedArray();
 
 document.getElementById("dbg-bp-add").onclick = async () => {
   const { backend } = getDebugParams();
-  await apiPost("/api/debug/breakpoint", { action: "add", location: document.getElementById("dbg-bp-input").value, backend });
-  await refreshDebugState();
+  try {
+    await apiPost("/api/debug/breakpoint", { action: "add", location: document.getElementById("dbg-bp-input").value, backend });
+    await refreshDebugState();
+  } catch (err) {
+    setDbgBanner(`Breakpoint error: ${err.message}`, true);
+  }
 };
 document.getElementById("dbg-bp-clear").onclick = async () => {
   const { backend } = getDebugParams();
-  await apiPost("/api/debug/breakpoint", { action: "clear", backend });
-  await refreshDebugState();
+  try {
+    await apiPost("/api/debug/breakpoint", { action: "clear", backend });
+    await refreshDebugState();
+  } catch (err) {
+    setDbgBanner(`Breakpoint clear error: ${err.message}`, true);
+  }
 };
 document.getElementById("dbg-bp-list").addEventListener("click", async (e) => {
   const tog = e.target.closest("[data-bp-toggle]");
   const del = e.target.closest("[data-bp-del]");
   const { backend } = getDebugParams();
-  if (tog) {
-    await apiPost("/api/debug/breakpoint", { action: "toggle", id: Number(tog.dataset.bpToggle), backend });
-    await refreshDebugState();
-  } else if (del) {
-    await apiPost("/api/debug/breakpoint", { action: "remove", id: Number(del.dataset.bpDel), backend });
-    await refreshDebugState();
+  try {
+    if (tog) {
+      await apiPost("/api/debug/breakpoint", { action: "toggle", id: Number(tog.dataset.bpToggle), backend });
+      await refreshDebugState();
+    } else if (del) {
+      await apiPost("/api/debug/breakpoint", { action: "remove", id: Number(del.dataset.bpDel), backend });
+      await refreshDebugState();
+    }
+  } catch (err) {
+    setDbgBanner(`Breakpoint op error: ${err.message}`, true);
   }
 });
+
+document.getElementById("dbg-wp-add").onclick = async () => {
+  const { backend } = getDebugParams();
+  try {
+    await apiPost("/api/debug/watchpoint", { action: "add", expr: document.getElementById("dbg-wp-input").value, backend });
+    await refreshDebugState();
+  } catch (err) {
+    setDbgBanner(`Watchpoint error: ${err.message}`, true);
+  }
+};
+document.getElementById("dbg-wp-clear").onclick = async () => {
+  const { backend } = getDebugParams();
+  try {
+    await apiPost("/api/debug/watchpoint", { action: "clear", backend });
+    await refreshDebugState();
+  } catch (err) {
+    setDbgBanner(`Watchpoint clear error: ${err.message}`, true);
+  }
+};
+document.getElementById("dbg-wp-list").addEventListener("click", async (e) => {
+  const tog = e.target.closest("[data-wp-toggle]");
+  const del = e.target.closest("[data-wp-del]");
+  const { backend } = getDebugParams();
+  try {
+    if (tog) {
+      await apiPost("/api/debug/watchpoint", { action: "toggle", id: Number(tog.dataset.wpToggle), backend });
+      await refreshDebugState();
+    } else if (del) {
+      await apiPost("/api/debug/watchpoint", { action: "remove", id: Number(del.dataset.wpDel), backend });
+      await refreshDebugState();
+    }
+  } catch (err) {
+    setDbgBanner(`Watchpoint op error: ${err.message}`, true);
+  }
+});
+
 document.getElementById("dbg-callstack").addEventListener("click", (e) => {
   const item = e.target.closest("[data-file]");
   if (item && item.dataset.file) {
@@ -1004,6 +1784,75 @@ document.getElementById("dbg-callstack").addEventListener("click", (e) => {
     openFile(item.dataset.file, Number(item.dataset.line || 1));
   }
 });
+document.getElementById("dbg-open-pc-file").onclick = () => {
+  const top = currentDebugState && currentDebugState.call_stack && currentDebugState.call_stack[0];
+  if (top && top.file) {
+    switchTab("sdd");
+    openFile(top.file, Number(top.line || 1));
+  }
+};
+document.getElementById("dbg-mtx-tid").onchange = () => {
+  if (currentDebugState) renderThreadsPane(currentDebugState);
+};
+
+async function runThreadSyncAction(action, target_id, tid) {
+  try {
+    const res = await apiPost("/api/debug/thread-op", { action, target_id, tid });
+    await refreshDebugState();
+    if (res.ok === false) {
+      setDbgBanner(`POSIX sync op '${action}' returned code ${res.posix_rc}`, true);
+    }
+  } catch (err) {
+    setDbgBanner(`Thread op error: ${err.message}`, true);
+  }
+}
+
+document.getElementById("dbg-mutexes-tbody").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-mtx-op]");
+  if (!btn) return;
+  runThreadSyncAction(btn.dataset.mtxOp, Number(btn.dataset.mtxId), Number(btn.dataset.mtxTid));
+});
+
+document.getElementById("dbg-sems-tbody").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-sem-op]");
+  if (!btn) return;
+  runThreadSyncAction(btn.dataset.semOp, Number(btn.dataset.semId), 0);
+});
+
+async function runQueueAction(action, index, payload, prio) {
+  try {
+    const res = await apiPost("/api/debug/queue-op", { action, index, payload, prio });
+    await refreshDebugState();
+    if (res.ok === false) {
+      setDbgBanner(`Queue op '${action}' rejected (queue full or empty)`, true);
+    }
+  } catch (err) {
+    setDbgBanner(`Queue op error: ${err.message}`, true);
+  }
+}
+
+document.getElementById("dbg-q-mq-send").onclick = () => {
+  const idx = Number((document.getElementById("dbg-q-mq-idx") || {}).value || 1);
+  const payload = document.getElementById("dbg-q-payload").value || "IDE_MSG";
+  runQueueAction("mq_send", idx, payload, 2);
+};
+document.getElementById("dbg-q-mq-recv").onclick = () => {
+  const idx = Number((document.getElementById("dbg-q-mq-idx") || {}).value || 1);
+  runQueueAction("mq_recv", idx, "", 0);
+};
+document.getElementById("dbg-q-spsc-enq").onclick = () => {
+  runQueueAction("spsc_enqueue", 0, "7777", 0);
+};
+document.getElementById("dbg-q-spsc-deq").onclick = () => {
+  runQueueAction("spsc_dequeue", 0, "", 0);
+};
+document.getElementById("dbg-q-iv-send").onclick = () => {
+  const payload = document.getElementById("dbg-q-payload").value || "IV_TX";
+  runQueueAction("ivshmem_send", 0, payload, 1);
+};
+document.getElementById("dbg-q-iv-recv").onclick = () => {
+  runQueueAction("ivshmem_recv", 0, "", 0);
+};
 
 document.getElementById("dbg-var-tbody").addEventListener("click", (e) => {
   const btn = e.target.closest("[data-write-expr]");
@@ -1011,6 +1860,18 @@ document.getElementById("dbg-var-tbody").addEventListener("click", (e) => {
   const expr = btn.dataset.writeExpr;
   const inp = document.querySelector(`[data-var-inp="${CSS.escape(expr)}"]`);
   if (inp) handleLiveWrite(expr, inp.value);
+});
+document.getElementById("dbg-var-tbody").addEventListener("keydown", (e) => {
+  const inp = e.target.closest("[data-var-inp]");
+  if (!inp) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const expr = inp.getAttribute("data-var-inp");
+    inp.blur();
+    handleLiveWrite(expr, inp.value);
+  } else if (e.key === "Escape") {
+    inp.blur();
+  }
 });
 
 document.getElementById("dbg-array-tbody").addEventListener("click", (e) => {
@@ -1020,11 +1881,27 @@ document.getElementById("dbg-array-tbody").addEventListener("click", (e) => {
   const inp = document.querySelector(`[data-arr-inp="${CSS.escape(expr)}"]`);
   if (inp) handleLiveWrite(expr, inp.value);
 });
+document.getElementById("dbg-array-tbody").addEventListener("keydown", (e) => {
+  const inp = e.target.closest("[data-arr-inp]");
+  if (!inp) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const expr = inp.getAttribute("data-arr-inp");
+    inp.blur();
+    handleLiveWrite(expr, inp.value);
+  } else if (e.key === "Escape") {
+    inp.blur();
+  }
+});
 
 document.getElementById("dbg-btn-mem").onclick = async () => {
   const { backend, mem_target, mem_len } = getDebugParams();
-  const res = await apiGet(`/api/debug/memory?target=${encodeURIComponent(mem_target)}&length=${mem_len}&backend=${encodeURIComponent(backend)}`);
-  document.getElementById("dbg-mem-dump").textContent = res.ok ? formatMemoryDump(res.memory) : `Error: ${res.error}`;
+  try {
+    const res = await apiGet(`/api/debug/memory?target=${encodeURIComponent(mem_target)}&length=${mem_len}&backend=${encodeURIComponent(backend)}`);
+    document.getElementById("dbg-mem-dump").textContent = res.ok ? formatMemoryDump(res.memory) : `Error: ${res.error}`;
+  } catch (err) {
+    document.getElementById("dbg-mem-dump").textContent = `Error: ${err.message}`;
+  }
 };
 
 loadProject();

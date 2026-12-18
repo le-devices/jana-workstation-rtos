@@ -14,6 +14,10 @@
       <span class="subtitle">JANA RTOS Workstation · x86_64 POSIX PSE51/PSE52 · DO-178C / DO-333 / CAST-32A</span>
     </div>
     <div class="status-pills" id="topbar-pills">
+      <button class="pill pill-btn" id="btn-open-palette" title="Global Symbol, Struct & File Search (Ctrl+K)">
+        <span class="kbd">Ctrl+K</span> Search Symbols &amp; Structs
+      </button>
+      <span class="pill" id="dbg-mini-pill">RTOS: PAUSED · t=0</span>
       <span class="pill">Ring 0 TCB: 0 IDE Footprint</span>
       <span class="pill" id="pill-clangd">LSP: Checking...</span>
       <span class="pill" id="pill-boundary">Boundary: Checking...</span>
@@ -26,11 +30,11 @@
     <button class="tab" data-tab="verify">3. Verification &amp; Traceability</button>
     <button class="tab" data-tab="tsp">4. TSP / Memory / Live HM</button>
     <button class="tab" data-tab="deploy">5. Ring 3 Shell &amp; Deploy / IPC</button>
-    <button class="tab" data-tab="debug">6. Live Debugger &amp; Inspector</button>
+    <button class="tab" data-tab="debug">6. Live Debugger, Threads &amp; Queues</button>
   </nav>
 
   <main class="workspace">
-    <!-- TAB 1: SDD Editor, LSP, Codegen -->
+    <!-- TAB 1: SDD Editor, LSP, Cross-References, Codegen -->
     <section class="tab-pane active" id="tab-sdd">
       <div class="grid-3">
         <aside class="panel">
@@ -39,7 +43,7 @@
             <button class="btn-sm" id="btn-gen-cc">compile_commands.json</button>
           </div>
           <input type="text" id="file-filter" class="input" placeholder="Filter files (e.g. kernel/, .tla)..." />
-          <div class="file-list" id="file-list"></div>
+          <div class="file-list mt-sm" id="file-list"></div>
           <div class="panel-hdr mt"><h3>Document Symbols &amp; Trace</h3></div>
           <div id="symbol-list" class="small-list"></div>
         </aside>
@@ -49,16 +53,18 @@
             <div class="row-actions">
               <h3 id="editor-title">Select a file</h3>
               <span class="tag" id="editor-dirty" style="display:none">unsaved*</span>
-              <span class="tag" id="editor-cursor">Ln 1, Col 1</span>
+              <span class="tag mono-num" id="editor-cursor">Ln 1, Col 1</span>
             </div>
             <div class="row-actions">
               <span class="tag" id="editor-lang">text</span>
               <button class="btn-sm" id="btn-toggle-edit">Edit Source</button>
               <button class="btn-sm" id="btn-complete" title="Ctrl+Space">Autocomplete</button>
               <button class="btn-sm" id="btn-hover">Hover</button>
-              <button class="btn-sm" id="btn-goto-def" title="F12 / Alt+Click">Go to Def</button>
+              <button class="btn-sm" id="btn-goto-def" title="F12">Go to Def</button>
+              <button class="btn-sm btn-accent" id="btn-find-impl" title="Ctrl+F12">Find Impl</button>
+              <button class="btn-sm" id="btn-find-refs" title="Shift+F12">Find Refs</button>
               <button class="btn-sm btn-ok" id="btn-save-file" title="Ctrl+S">Save</button>
-              <button class="btn-sm" id="btn-analyze-file">Analyze C11 / ACSL / TLA+</button>
+              <button class="btn-sm" id="btn-analyze-file">Analyze</button>
             </div>
           </div>
           <div id="editor-hover-box" class="hover-bar" style="display:none"></div>
@@ -67,8 +73,34 @@
             <textarea id="code-editor" spellcheck="false"></textarea>
             <div class="autocomplete-popup" id="autocomplete-popup" style="display:none"></div>
           </div>
-          <div class="panel-hdr mt"><h3>Inline Diagnostics (LSP / Syntax / Guardrails)</h3></div>
-          <div id="editor-diags" class="diag-list"></div>
+          <div class="subtabs mt">
+            <button class="subtab active" data-edtab="diags">Inline Diagnostics</button>
+            <button class="subtab" data-edtab="xrefs">Implementation &amp; References</button>
+            <button class="subtab" data-edtab="structs">Global Symbol &amp; Struct Explorer</button>
+          </div>
+          <div class="ed-subpane active" id="ed-pane-diags">
+            <div id="editor-diags" class="diag-list"></div>
+          </div>
+          <div class="ed-subpane" id="ed-pane-xrefs">
+            <div id="editor-xref-summary" class="status-banner mb-sm">Place cursor on a function or struct and click Find Impl / Find Refs.</div>
+            <div id="editor-xrefs" class="diag-list"></div>
+          </div>
+          <div class="ed-subpane" id="ed-pane-structs">
+            <div class="row-actions mb-sm">
+              <input id="sym-search-input" class="input flex1" placeholder="Search functions, structs, fields, enums, macros..." />
+              <select id="sym-kind-sel" class="input inline-input" style="width:130px">
+                <option value="all">All Kinds</option>
+                <option value="function">Functions</option>
+                <option value="struct">Structs</option>
+                <option value="field">Struct Fields</option>
+                <option value="enum">Enums</option>
+                <option value="typedef">Typedefs</option>
+                <option value="macro">Macros</option>
+                <option value="predicate">ACSL Predicates</option>
+              </select>
+            </div>
+            <div id="sym-search-results" class="diag-list"></div>
+          </div>
         </section>
 
         <aside class="panel">
@@ -276,25 +308,36 @@
       </div>
     </section>
 
-    <!-- TAB 6: Interactive Live Debugger, Variable/Array Inspector & Live Memory Edit -->
+    <!-- TAB 6: Interactive Live Debugger, Execution Control, Threads, Queues & Watchpoints -->
     <section class="tab-pane" id="tab-debug">
       <div class="panel mb-sm">
         <div class="panel-hdr">
           <div class="row-actions">
-            <h3>Live RTOS Debugger &amp; Memory Inspector</h3>
+            <h3>Live RTOS Execution &amp; Telemetry</h3>
             <span class="tag pub" id="dbg-session-badge">PAUSED</span>
-            <span class="tag" id="dbg-tick-badge">tick=0 | core=0 | part=0</span>
-            <select id="dbg-backend-sel" class="input inline-input" style="width:210px">
-              <option value="native-rtos" selected>Native Live RTOS Engine (kernel/*.c)</option>
+            <span class="tag mono-num" id="dbg-tick-badge">tick=0 | phase=0 | core=0 | part=0</span>
+            <span class="tag" id="dbg-sse-badge">SSE: IDLE</span>
+            <select id="dbg-backend-sel" class="input inline-input" style="width:205px">
+              <option value="native-rtos" selected>Native Live RTOS (kernel/*.c)</option>
               <option value="gdb-mi2">GDB/MI v2 (QEMU :1234 / ELF)</option>
             </select>
           </div>
-          <div class="row-actions">
-            <button class="btn-sm" id="dbg-btn-step">Step</button>
-            <button class="btn-sm" id="dbg-btn-continue">Continue</button>
-            <button class="btn-sm" id="dbg-btn-reset">Reset RTOS</button>
-            <button class="btn-sm btn-warn" id="dbg-btn-stop">Stop</button>
-            <button class="btn-sm" id="dbg-btn-refresh">Refresh Inspect</button>
+          <div class="row-actions transport-bar">
+            <button class="btn-sm btn-ok" id="dbg-btn-run" title="Run continuous execution (F5)">&#9654; Run</button>
+            <button class="btn-sm btn-warn" id="dbg-btn-pause" title="Pause execution (F6)">&#10074;&#10074; Pause</button>
+            <button class="btn-sm" id="dbg-btn-continue" title="Continue to next BP/WP">&#9193; Continue</button>
+            <button class="btn-sm" id="dbg-btn-step" title="Step Over (F10)">&#10548; Step Over</button>
+            <button class="btn-sm" id="dbg-btn-step-into" title="Step Into inner RTOS function (F11)">&#8595; Into</button>
+            <button class="btn-sm" id="dbg-btn-step-out" title="Step Out to caller (Shift+F11)">&#8593; Out</button>
+            <select id="dbg-interval-sel" class="input inline-num" style="width:76px" title="Live Run tick interval">
+              <option value="100">100ms</option>
+              <option value="250" selected>250ms</option>
+              <option value="500">500ms</option>
+              <option value="1000">1000ms</option>
+            </select>
+            <button class="btn-sm" id="dbg-btn-reset">&#8634; Reset</button>
+            <button class="btn-sm btn-err" id="dbg-btn-stop">&#9632; Stop</button>
+            <button class="btn-sm" id="dbg-btn-refresh">Refresh</button>
           </div>
         </div>
         <div id="dbg-gdb-bar" class="row-actions mt-sm" style="display:none">
@@ -303,85 +346,208 @@
           <button class="btn-sm" id="dbg-gdb-connect">Connect / Start GDB</button>
         </div>
         <div id="dbg-status-banner" class="status-banner mt-sm">Connected to live verified RTOS modules.</div>
+        <div id="dbg-timeline-strip" class="timeline-strip mt-sm"></div>
       </div>
 
-      <div class="grid-2">
-        <!-- Left column: Breakpoints, Call Stack, Registers, Live Variables -->
+      <div class="grid-dbg">
+        <!-- Left column: Breakpoints, Data Watchpoints, Call Stack, Registers -->
         <div class="panel">
-          <div class="panel-hdr"><h3>Breakpoints &amp; Call Stack</h3></div>
+          <div class="panel-hdr"><h3>Breakpoints &amp; Data Watchpoints</h3></div>
           <div class="row-actions">
-            <input id="dbg-bp-input" class="input flex1" placeholder="Function or file:line (e.g. jana_mc_sched_tick_core, jana_hm_hb_tick)" value="jana_hm_hb_tick" />
-            <button class="btn-sm" id="dbg-bp-add">Add BP</button>
+            <input id="dbg-bp-input" class="input flex1" placeholder="BP function or file:line (e.g. jana_hm_hb_tick)" value="jana_hm_hb_tick" />
+            <button class="btn-sm" id="dbg-bp-add">+ BP</button>
             <button class="btn-xs" id="dbg-bp-clear">Clear</button>
           </div>
-          <div id="dbg-bp-list" class="small-list mt-sm" style="max-height:100px"></div>
+          <div id="dbg-bp-list" class="small-list mt-sm" style="max-height:92px"></div>
 
-          <div class="grid-2 mt-sm">
-            <div>
-              <h4>Call Stack (click to open source)</h4>
-              <div id="dbg-callstack" class="small-list" style="max-height:120px"></div>
-            </div>
-            <div>
-              <h4>x86_64 Registers</h4>
-              <div id="dbg-registers" class="small-list" style="max-height:120px"></div>
-            </div>
+          <div class="row-actions mt-sm">
+            <input id="dbg-wp-input" class="input flex1" placeholder="Watchpoint expr (e.g. g_dbg_tick, g_spsc_ring.head)" value="g_spsc_ring.head" />
+            <button class="btn-sm btn-accent" id="dbg-wp-add">+ Watch</button>
+            <button class="btn-xs" id="dbg-wp-clear">Clear</button>
           </div>
+          <div id="dbg-wp-list" class="small-list mt-sm" style="max-height:92px"></div>
 
           <div class="panel-hdr mt">
-            <h3>Live Variables (Name · C Type · sizeof · Address · Value · Live Edit)</h3>
-            <input id="dbg-var-filter" class="input inline-input" style="width:180px" placeholder="Filter variables..." />
+            <h3>Call Stack &amp; Live Source Context</h3>
+            <button class="btn-xs" id="dbg-open-pc-file">Open in Editor</button>
           </div>
-          <div id="dbg-write-status" class="status-banner mt-sm" style="display:none"></div>
-          <div class="table-wrap mt-sm">
-            <table class="dbg-table" id="dbg-var-table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>C Type</th>
-                  <th>Size</th>
-                  <th>Memory Addr</th>
-                  <th>Dec / Hex</th>
-                  <th>Live Edit</th>
-                </tr>
-              </thead>
-              <tbody id="dbg-var-tbody"></tbody>
-            </table>
-          </div>
+          <div id="dbg-callstack" class="small-list" style="max-height:95px"></div>
+          <pre id="dbg-src-preview" class="dbg-src-box mt-sm"></pre>
+
+          <div class="panel-hdr mt"><h3>x86_64 Registers</h3></div>
+          <div id="dbg-registers" class="reg-grid"></div>
         </div>
 
-        <!-- Right column: Array Visualizer (Table + SVG + Hex/ASCII Memory Dump) -->
+        <!-- Right column: Sub-tabbed Mission-Critical Inspectors -->
         <div class="panel">
-          <div class="panel-hdr">
-            <h3>Array Visualizer &amp; Inline Element Editor</h3>
-            <select id="dbg-array-select" class="input inline-input" style="width:280px"></select>
-          </div>
-          <div id="dbg-array-meta" class="status-banner"></div>
-          <div id="dbg-array-svg" class="svg-chart-box mt-sm"></div>
-          <div class="table-wrap mt-sm" style="max-height:240px">
-            <table class="dbg-table" id="dbg-array-table">
-              <thead id="dbg-array-thead"></thead>
-              <tbody id="dbg-array-tbody"></tbody>
-            </table>
+          <div class="subtabs">
+            <button class="subtab active" data-dbgtab="threads">Threads &amp; Sync (POSIX)</button>
+            <button class="subtab" data-dbgtab="queues">Queues &amp; IPC (mq/SPSC/IVSHMEM)</button>
+            <button class="subtab" data-dbgtab="vars">Variables &amp; Arrays</button>
+            <button class="subtab" data-dbgtab="memory">Memory Dump &amp; Timeline</button>
           </div>
 
-          <div class="panel-hdr mt">
-            <h3>Live Memory Dump (Hex + ASCII)</h3>
-            <div class="row-actions">
-              <input id="dbg-mem-target" class="input inline-input" style="width:170px" value="g_telemetry_samples" />
-              <select id="dbg-mem-len" class="input inline-num">
-                <option value="32">32B</option>
-                <option value="64" selected>64B</option>
-                <option value="128">128B</option>
-                <option value="256">256B</option>
-              </select>
-              <button class="btn-sm" id="dbg-btn-mem">Dump</button>
+          <!-- Sub-pane 1: Threads, PRIO_PROTECT Mutexes & Semaphores -->
+          <div class="dbg-subpane active" id="dbg-pane-threads">
+            <div class="panel-hdr">
+              <h3>POSIX Threads (posix/posix_pthread.c)</h3>
+              <span class="tag" id="dbg-threads-meta">Partition 0 · Selected TID 0</span>
+            </div>
+            <div class="table-wrap" style="max-height:185px">
+              <table class="dbg-table">
+                <thead>
+                  <tr><th>TID</th><th>Name</th><th>State</th><th>Base Prio</th><th>Eff Prio</th><th>Held Mtx</th><th>Status</th></tr>
+                </thead>
+                <tbody id="dbg-threads-tbody"></tbody>
+              </table>
+            </div>
+
+            <div class="grid-2 mt">
+              <div>
+                <div class="panel-hdr">
+                  <h3>Mutexes (PTHREAD_PRIO_PROTECT)</h3>
+                  <label style="font-size:11px;color:var(--muted)">Act as:
+                    <select id="dbg-mtx-tid" class="input inline-num" style="width:95px">
+                      <option value="0">T0 (p28)</option>
+                      <option value="1" selected>T1 (p16)</option>
+                      <option value="2">T2 (p24)</option>
+                      <option value="3">T3 (p30)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="table-wrap" style="max-height:175px">
+                  <table class="dbg-table">
+                    <thead><tr><th>MID</th><th>Protocol / Ceiling</th><th>Owner</th><th>Control</th></tr></thead>
+                    <tbody id="dbg-mutexes-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div>
+                <div class="panel-hdr"><h3>POSIX Semaphores</h3></div>
+                <div class="table-wrap" style="max-height:175px">
+                  <table class="dbg-table">
+                    <thead><tr><th>SID</th><th>Name</th><th>Value</th><th>Control</th></tr></thead>
+                    <tbody id="dbg-sems-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           </div>
-          <pre id="dbg-mem-dump" class="output-box tall"></pre>
+
+          <!-- Sub-pane 2: Queues & IPC Channels -->
+          <div class="dbg-subpane" id="dbg-pane-queues">
+            <div class="panel-hdr">
+              <h3>POSIX Message Queues (mq_*) &amp; Ring Buffers</h3>
+              <div class="row-actions">
+                <select id="dbg-q-mq-idx" class="input inline-input" style="width:105px" title="Target POSIX mq_*">
+                  <option value="0">/cmd_q</option>
+                  <option value="1" selected>/telem_q</option>
+                  <option value="2">/fault_q</option>
+                </select>
+                <input id="dbg-q-payload" class="input inline-input" style="width:110px" value="CMD_PING" />
+                <button class="btn-xs" id="dbg-q-mq-send">MQ Send</button>
+                <button class="btn-xs" id="dbg-q-mq-recv">MQ Recv</button>
+                <button class="btn-xs" id="dbg-q-spsc-enq">SPSC Enq</button>
+                <button class="btn-xs" id="dbg-q-spsc-deq">SPSC Deq</button>
+                <button class="btn-xs" id="dbg-q-iv-send">IV Tx</button>
+                <button class="btn-xs" id="dbg-q-iv-recv">IV Rx</button>
+              </div>
+            </div>
+            <div id="dbg-queues-cards" class="queue-cards"></div>
+            <div class="grid-2 mt">
+              <div>
+                <div class="panel-hdr"><h3>POSIX Shared Memory (shm_open / mmap)</h3></div>
+                <div id="dbg-shm-list" class="small-list" style="max-height:130px"></div>
+              </div>
+              <div>
+                <div class="panel-hdr"><h3>IPC Capabilities (kernel/space_part.c)</h3></div>
+                <div id="dbg-caps-list" class="small-list" style="max-height:130px"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-pane 3: Live Variables & Array Visualizer -->
+          <div class="dbg-subpane" id="dbg-pane-vars">
+            <div class="panel-hdr">
+              <h3>Live Variables (Name · C Type · sizeof · Address · Edit)</h3>
+              <input id="dbg-var-filter" class="input inline-input" style="width:190px" placeholder="Filter variables..." />
+            </div>
+            <div id="dbg-write-status" class="status-banner mt-sm" style="display:none"></div>
+            <div class="table-wrap mt-sm" style="max-height:220px">
+              <table class="dbg-table" id="dbg-var-table">
+                <thead>
+                  <tr><th>Name</th><th>C Type</th><th>Size</th><th>Memory Addr</th><th>Dec / Hex</th><th>Live Edit</th></tr>
+                </thead>
+                <tbody id="dbg-var-tbody"></tbody>
+              </table>
+            </div>
+
+            <div class="panel-hdr mt">
+              <h3>Array Visualizer &amp; Inline Element Editor</h3>
+              <select id="dbg-array-select" class="input inline-input" style="width:270px"></select>
+            </div>
+            <div id="dbg-array-meta" class="status-banner"></div>
+            <div id="dbg-array-svg" class="svg-chart-box mt-sm"></div>
+            <div class="table-wrap mt-sm" style="max-height:190px">
+              <table class="dbg-table" id="dbg-array-table">
+                <thead id="dbg-array-thead"></thead>
+                <tbody id="dbg-array-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Sub-pane 4: Memory Dump & Execution Timeline -->
+          <div class="dbg-subpane" id="dbg-pane-memory">
+            <div class="panel-hdr">
+              <h3>Live Memory Dump (Hex + ASCII)</h3>
+              <div class="row-actions">
+                <input id="dbg-mem-target" class="input inline-input" style="width:170px" value="g_telemetry_samples" />
+                <select id="dbg-mem-len" class="input inline-num">
+                  <option value="32">32B</option>
+                  <option value="64" selected>64B</option>
+                  <option value="128">128B</option>
+                  <option value="256">256B</option>
+                </select>
+                <button class="btn-sm" id="dbg-btn-mem">Dump</button>
+              </div>
+            </div>
+            <pre id="dbg-mem-dump" class="output-box" style="max-height:190px"></pre>
+
+            <div class="panel-hdr mt"><h3>Live Execution Timeline (Chronological Ring)</h3></div>
+            <div class="table-wrap" style="max-height:220px">
+              <table class="dbg-table">
+                <thead>
+                  <tr><th>#Seq</th><th>Tick</th><th>Core/Part</th><th>Event</th><th>Function</th><th>Detail</th></tr>
+                </thead>
+                <tbody id="dbg-timeline-tbody"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </div>
     </section>
   </main>
+
+  <!-- Global Symbol, Struct & File Command Palette (Ctrl+K) -->
+  <div class="palette-backdrop" id="cmd-palette-modal" style="display:none">
+    <div class="palette-box">
+      <div class="palette-hdr">
+        <input id="palette-input" class="input flex1" placeholder="Type function, struct, field, macro, or file name..." autocomplete="off" />
+        <button class="btn-xs" id="palette-close">Esc</button>
+      </div>
+      <div class="row-actions palette-filters">
+        <button class="btn-xs active" data-pal-kind="all">All</button>
+        <button class="btn-xs" data-pal-kind="function">Functions</button>
+        <button class="btn-xs" data-pal-kind="struct">Structs</button>
+        <button class="btn-xs" data-pal-kind="field">Fields</button>
+        <button class="btn-xs" data-pal-kind="enum">Enums</button>
+        <button class="btn-xs" data-pal-kind="typedef">Typedefs</button>
+        <button class="btn-xs" data-pal-kind="macro">Macros</button>
+        <button class="btn-xs" data-pal-kind="file">Files</button>
+      </div>
+      <div id="palette-results" class="palette-list"></div>
+    </div>
+  </div>
 
   <script src="/app.js"></script>
 </body>

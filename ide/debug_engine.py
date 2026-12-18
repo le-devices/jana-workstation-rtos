@@ -11,10 +11,12 @@ from __future__ import annotations
 import atexit
 import json
 import pathlib
+import queue
 import re
 import shutil
 import subprocess
 import threading
+import time
 from typing import Any
 
 from ide import BUILD_DIR, REPO_ROOT
@@ -32,6 +34,7 @@ FAULT_CLASS_MAP = {
 }
 
 _NM_CACHE: dict[str, tuple[float, list[tuple[int, str, str]]]] = {}
+_RIP_CACHE: dict[tuple[str, float, int], dict[str, Any]] = {}
 
 
 def _norm_rel(path_str: str) -> str:
@@ -189,6 +192,14 @@ def resolve_rip_symbol(rip_val: str | int, elf_path: pathlib.Path | None = None)
 
     for cand, cand_addr in candidates:
         cand_hex = f"0x{cand_addr:016x}"
+        cand_key = str(cand.resolve())
+        cand_mtime = cand.stat().st_mtime if cand.exists() else 0.0
+        cached_rip = _RIP_CACHE.get((cand_key, cand_mtime, cand_addr))
+        if cached_rip is not None:
+            res_copy = dict(cached_rip)
+            res_copy["rip"] = rip_hex
+            return res_copy
+
         symbol = ""
         file_rel = ""
         line_no = 0
@@ -233,7 +244,7 @@ def resolve_rip_symbol(rip_val: str | int, elf_path: pathlib.Path | None = None)
                 decoder = decoder or "nm+sdd-index"
 
         if symbol or (file_rel and line_no > 0):
-            return {
+            resolved = {
                 "rip": rip_hex,
                 "symbol": symbol or "<unknown>",
                 "offset": offset,
@@ -243,6 +254,8 @@ def resolve_rip_symbol(rip_val: str | int, elf_path: pathlib.Path | None = None)
                 "decoder": decoder or "nm",
                 "clickable": bool(file_rel and (REPO_ROOT / file_rel).exists()),
             }
+            _RIP_CACHE[(cand_key, cand_mtime, cand_addr)] = dict(resolved)
+            return resolved
 
     return {
         "rip": rip_hex,
@@ -636,13 +649,19 @@ class GdbMiSession:
         with self._lock:
             if not self.is_active():
                 return {"ok": False, "backend": "gdb-mi2", "gdb_available": self.is_available(), "error": "GDB/MI session is not started"}
-            if action == "step":
+            if action in {"step", "step_into"}:
                 cmd = "-exec-step" if self._inferior_started else "-exec-start"
                 self._inferior_started = True
-            elif action == "continue":
+            elif action == "step_over":
+                cmd = "-exec-next" if self._inferior_started else "-exec-start"
+                self._inferior_started = True
+            elif action == "step_out":
+                cmd = "-exec-finish" if self._inferior_started else "-exec-start"
+                self._inferior_started = True
+            elif action in {"continue", "run"}:
                 cmd = "-exec-continue" if self._inferior_started else "-exec-run"
                 self._inferior_started = True
-            elif action == "stop":
+            elif action in {"stop", "pause"}:
                 cmd = "-exec-interrupt"
             elif action == "status":
                 return self._collect_state_locked()
@@ -896,8 +915,131 @@ class NativeDebugClient:
 
 _NATIVE_CLIENT = NativeDebugClient()
 _GDB_SESSION = GdbMiSession()
-atexit.register(_NATIVE_CLIENT.close)
-atexit.register(_GDB_SESSION.stop)
+
+_SUB_LOCK = threading.Lock()
+_SUBSCRIBERS: dict[int, queue.Queue[tuple[str, dict[str, Any]]]] = {}
+_NEXT_SUB_ID = 1
+
+_STATE_LOCK = threading.RLock()
+_RUN_LOCK = threading.Lock()
+_RUN_THREAD: threading.Thread | None = None
+_RUN_STOP = threading.Event()
+_RUN_ACTIVE = False
+_RUN_INTERVAL_MS = 250
+_RUN_MEM_TARGET = "g_telemetry_samples"
+_RUN_MEM_LEN = 64
+
+
+def subscribe_events() -> tuple[int, queue.Queue[tuple[str, dict[str, Any]]]]:
+    global _NEXT_SUB_ID
+    q: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=32)
+    with _SUB_LOCK:
+        sid = _NEXT_SUB_ID
+        _NEXT_SUB_ID += 1
+        _SUBSCRIBERS[sid] = q
+    return sid, q
+
+
+def unsubscribe_events(sub_id: int) -> None:
+    with _SUB_LOCK:
+        _SUBSCRIBERS.pop(sub_id, None)
+
+
+def publish_event(event_type: str, payload: dict[str, Any]) -> None:
+    with _SUB_LOCK:
+        subs = list(_SUBSCRIBERS.values())
+    for q in subs:
+        try:
+            q.put_nowait((event_type, payload))
+        except queue.Full:
+            try:
+                q.get_nowait()
+                q.put_nowait((event_type, payload))
+            except Exception:
+                pass
+
+
+def _stop_runner() -> None:
+    global _RUN_ACTIVE, _RUN_THREAD
+    with _RUN_LOCK:
+        _RUN_ACTIVE = False
+        _RUN_STOP.set()
+        th = _RUN_THREAD
+        _RUN_THREAD = None
+    if th is not None and th.is_alive() and th is not threading.current_thread():
+        th.join(timeout=1.5)
+
+
+def _shutdown_all() -> None:
+    _stop_runner()
+    _NATIVE_CLIENT.close()
+    _GDB_SESSION.stop()
+
+
+atexit.register(_shutdown_all)
+
+
+def _collect_native_state(mem_target: str = "g_telemetry_samples", mem_len: int = 64) -> dict[str, Any]:
+    clean_mem = (mem_target or "g_telemetry_samples").strip()
+    if any(c.isspace() for c in clean_mem):
+        clean_mem = "g_telemetry_samples"
+    clamped_len = max(1, min(256, int(mem_len)))
+
+    with _STATE_LOCK:
+        status = _NATIVE_CLIENT.command("STATUS")
+        inspect_data = _NATIVE_CLIENT.command("INSPECT")
+        mem_data = _NATIVE_CLIENT.command(f"MEM {clean_mem} {clamped_len}")
+        if not mem_data.get("ok") and clean_mem != "g_telemetry_samples":
+            mem_data = _NATIVE_CLIENT.command("MEM g_telemetry_samples 64")
+    # Enrich RIP in registers & call stack with symbolic decoder
+    rip_info = resolve_rip_symbol(status["registers"]["rip"])
+    status["rip_symbol"] = rip_info
+    for frame in status.get("call_stack", []):
+        dec = resolve_rip_symbol(frame.get("addr", "0x0"))
+        if dec.get("symbol") and dec["symbol"] != "partition_user_rip":
+            frame["decoded_symbol"] = dec["symbol"]
+    status["variables"] = inspect_data.get("variables", [])
+    status["arrays"] = inspect_data.get("arrays", [])
+    status["threads"] = inspect_data.get("threads", {})
+    status["queues"] = inspect_data.get("queues", {})
+    status["memory"] = mem_data.get("memory")
+    status["running"] = _RUN_ACTIVE
+    status["run_interval_ms"] = _RUN_INTERVAL_MS
+    if _RUN_ACTIVE and status.get("session_state") == "PAUSED":
+        status["session_state"] = "RUNNING"
+    status["gdb_available"] = _GDB_SESSION.is_available()
+    status["addr2line_available"] = shutil.which("addr2line") is not None
+    status["nm_available"] = shutil.which("nm") is not None
+    return status
+
+
+def _runner_loop(stop_ev: threading.Event) -> None:
+    global _RUN_ACTIVE
+    while not stop_ev.is_set():
+        try:
+            with _STATE_LOCK:
+                if stop_ev.is_set():
+                    break
+                _NATIVE_CLIENT.command("STEP")
+                st = _collect_native_state(mem_target=_RUN_MEM_TARGET, mem_len=_RUN_MEM_LEN)
+            if st.get("session_state") in {"BREAKPOINT", "WATCHPOINT", "STOPPED"}:
+                with _RUN_LOCK:
+                    _RUN_ACTIVE = False
+                    stop_ev.set()
+                st["running"] = False
+                publish_event("debug_state", st)
+                break
+            publish_event("debug_state", st)
+        except Exception as exc:
+            with _RUN_LOCK:
+                _RUN_ACTIVE = False
+                stop_ev.set()
+            publish_event("debug_error", {"error": str(exc)})
+            break
+        with _RUN_LOCK:
+            delay_s = max(0.05, _RUN_INTERVAL_MS / 1000.0)
+        if stop_ev.wait(timeout=delay_s):
+            break
 
 
 def get_debug_state(
@@ -913,25 +1055,7 @@ def get_debug_state(
     if backend == "gdb-mi2":
         return _GDB_SESSION.get_state(mem_target=clean_mem if mem_target else "", mem_len=clamped_len)
 
-    status = _NATIVE_CLIENT.command("STATUS")
-    inspect_data = _NATIVE_CLIENT.command("INSPECT")
-    mem_data = _NATIVE_CLIENT.command(f"MEM {clean_mem} {clamped_len}")
-    if not mem_data.get("ok") and clean_mem != "g_telemetry_samples":
-        mem_data = _NATIVE_CLIENT.command("MEM g_telemetry_samples 64")
-    # Enrich RIP in registers & call stack with symbolic decoder
-    rip_info = resolve_rip_symbol(status["registers"]["rip"])
-    status["rip_symbol"] = rip_info
-    for frame in status.get("call_stack", []):
-        dec = resolve_rip_symbol(frame.get("addr", "0x0"))
-        if dec.get("symbol") and dec["symbol"] != "partition_user_rip":
-            frame["decoded_symbol"] = dec["symbol"]
-    status["variables"] = inspect_data.get("variables", [])
-    status["arrays"] = inspect_data.get("arrays", [])
-    status["memory"] = mem_data.get("memory")
-    status["gdb_available"] = _GDB_SESSION.is_available()
-    status["addr2line_available"] = shutil.which("addr2line") is not None
-    status["nm_available"] = shutil.which("nm") is not None
-    return status
+    return _collect_native_state(mem_target=clean_mem, mem_len=clamped_len)
 
 
 def start_debug_session(
@@ -939,10 +1063,14 @@ def start_debug_session(
     elf_path: str = "build/jana-rtos.elf",
     remote: str = "127.0.0.1:1234",
 ) -> dict[str, Any]:
+    _stop_runner()
     if backend == "gdb-mi2":
         return _GDB_SESSION.start(elf_path=elf_path, remote=remote)
-    _NATIVE_CLIENT.command("RESET")
-    return get_debug_state("native-rtos")
+    with _STATE_LOCK:
+        _NATIVE_CLIENT.command("RESET")
+        st = _collect_native_state()
+    publish_event("debug_state", st)
+    return st
 
 
 def control_debug(
@@ -950,15 +1078,53 @@ def control_debug(
     backend: str = "native-rtos",
     mem_target: str = "g_telemetry_samples",
     mem_len: int = 64,
+    interval_ms: int | None = None,
 ) -> dict[str, Any]:
+    global _RUN_ACTIVE, _RUN_THREAD, _RUN_STOP, _RUN_INTERVAL_MS, _RUN_MEM_TARGET, _RUN_MEM_LEN
     if backend == "gdb-mi2":
         return _GDB_SESSION.control(action)
 
-    cmd_map = {"step": "STEP", "continue": "CONTINUE", "stop": "STOP", "reset": "RESET", "status": "STATUS"}
+    if action == "run":
+        with _RUN_LOCK:
+            if interval_ms is not None:
+                _RUN_INTERVAL_MS = max(50, min(2000, int(interval_ms)))
+            _RUN_MEM_TARGET = (mem_target or "g_telemetry_samples").strip() or "g_telemetry_samples"
+            _RUN_MEM_LEN = max(1, min(256, int(mem_len)))
+            if not _RUN_ACTIVE:
+                _RUN_ACTIVE = True
+                stop_ev = threading.Event()
+                _RUN_STOP = stop_ev
+                _RUN_THREAD = threading.Thread(target=_runner_loop, args=(stop_ev,), name="jana-dbg-runner", daemon=True)
+                _RUN_THREAD.start()
+        st = _collect_native_state(mem_target=_RUN_MEM_TARGET, mem_len=_RUN_MEM_LEN)
+        with _RUN_LOCK:
+            is_still_running = _RUN_ACTIVE
+        if is_still_running and st.get("session_state") not in {"BREAKPOINT", "WATCHPOINT", "STOPPED"}:
+            st["running"] = True
+            st["session_state"] = "RUNNING"
+        publish_event("debug_state", st)
+        return st
+
+    _stop_runner()
+
+    cmd_map = {
+        "pause": "PAUSE",
+        "step": "STEP",
+        "step_over": "STEP_OVER",
+        "step_into": "STEP_INTO",
+        "step_out": "STEP_OUT",
+        "continue": "CONTINUE",
+        "stop": "STOP",
+        "reset": "RESET",
+        "status": "STATUS",
+    }
     if action not in cmd_map:
         raise ValueError(f"Unsupported debug action: {action}")
-    _NATIVE_CLIENT.command(cmd_map[action])
-    return get_debug_state("native-rtos", mem_target=mem_target, mem_len=mem_len)
+    with _STATE_LOCK:
+        _NATIVE_CLIENT.command(cmd_map[action])
+        st = _collect_native_state(mem_target=mem_target, mem_len=mem_len)
+    publish_event("debug_state", st)
+    return st
 
 
 def manage_breakpoint(
@@ -972,18 +1138,98 @@ def manage_breakpoint(
     if action == "add":
         if not location.strip():
             raise ValueError("Breakpoint location cannot be empty")
-        return _NATIVE_CLIENT.command(f"BP_ADD {location.strip()}")
-    if action == "remove":
+        res = _NATIVE_CLIENT.command(f"BP_ADD {location.strip()}")
+    elif action == "remove":
         if bp_id is None:
             raise ValueError("bp_id is required")
-        return _NATIVE_CLIENT.command(f"BP_DEL {int(bp_id)}")
-    if action == "toggle":
+        res = _NATIVE_CLIENT.command(f"BP_DEL {int(bp_id)}")
+    elif action == "toggle":
         if bp_id is None:
             raise ValueError("bp_id is required")
-        return _NATIVE_CLIENT.command(f"BP_TOGGLE {int(bp_id)}")
-    if action == "clear":
-        return _NATIVE_CLIENT.command("BP_CLEAR")
-    raise ValueError(f"Unsupported breakpoint action: {action}")
+        res = _NATIVE_CLIENT.command(f"BP_TOGGLE {int(bp_id)}")
+    elif action == "clear":
+        res = _NATIVE_CLIENT.command("BP_CLEAR")
+    else:
+        raise ValueError(f"Unsupported breakpoint action: {action}")
+    publish_event("debug_state", _collect_native_state())
+    return res
+
+
+def manage_watchpoint(
+    action: str,
+    expr: str = "",
+    wp_id: int | None = None,
+    backend: str = "native-rtos",
+) -> dict[str, Any]:
+    if backend == "gdb-mi2":
+        if action == "add":
+            return _GDB_SESSION.manage_breakpoint(action="add", location=expr)
+        if action == "remove":
+            return _GDB_SESSION.manage_breakpoint(action="remove", bp_id=wp_id)
+        return {"ok": True, "backend": "gdb-mi2", "watchpoints": []}
+    if action == "add":
+        clean = expr.strip()
+        if not clean or any(c.isspace() for c in clean):
+            return {"ok": False, "error": "Invalid watchpoint expression"}
+        res = _NATIVE_CLIENT.command(f"WP_ADD {clean}")
+    elif action == "remove":
+        if wp_id is None:
+            raise ValueError("wp_id is required")
+        res = _NATIVE_CLIENT.command(f"WP_DEL {int(wp_id)}")
+    elif action == "toggle":
+        if wp_id is None:
+            raise ValueError("wp_id is required")
+        res = _NATIVE_CLIENT.command(f"WP_TOGGLE {int(wp_id)}")
+    elif action == "clear":
+        res = _NATIVE_CLIENT.command("WP_CLEAR")
+    elif action == "list":
+        st = _NATIVE_CLIENT.command("STATUS")
+        return {"ok": True, "watchpoints": st.get("watchpoints", [])}
+    else:
+        raise ValueError(f"Unsupported watchpoint action: {action}")
+    publish_event("debug_state", _collect_native_state())
+    return res
+
+
+def get_threads_view(backend: str = "native-rtos") -> dict[str, Any]:
+    if backend == "gdb-mi2":
+        return {"ok": True, "backend": "gdb-mi2", "threads": {"threads": [], "mutexes": [], "semaphores": []}}
+    return _NATIVE_CLIENT.command("THREADS")
+
+
+def get_queues_view(backend: str = "native-rtos") -> dict[str, Any]:
+    if backend == "gdb-mi2":
+        return {"ok": True, "backend": "gdb-mi2", "queues": {"mq": [], "shm": [], "spsc": {}, "ivshmem": {}, "ipc_caps": []}}
+    return _NATIVE_CLIENT.command("QUEUES")
+
+
+def thread_sync_op(action: str, target_id: int = 0, tid: int = 0, backend: str = "native-rtos") -> dict[str, Any]:
+    if backend == "gdb-mi2":
+        return {"ok": False, "error": "Thread sync ops are only available on native-rtos"}
+    clean = action.strip()
+    if clean not in {"lock_mutex", "unlock_mutex", "sem_post", "sem_trywait"}:
+        raise ValueError(f"Unsupported thread sync op: {action}")
+    res = _NATIVE_CLIENT.command(f"THREAD_OP {clean} {int(target_id)} {int(tid)}")
+    publish_event("debug_state", _collect_native_state())
+    return res
+
+
+def queue_op(
+    action: str,
+    index: int = 0,
+    payload: str = "IDE_MSG",
+    prio: int = 1,
+    backend: str = "native-rtos",
+) -> dict[str, Any]:
+    if backend == "gdb-mi2":
+        return {"ok": False, "error": "Queue ops are only available on native-rtos"}
+    clean = action.strip()
+    if clean not in {"mq_send", "mq_recv", "spsc_enqueue", "spsc_dequeue", "ivshmem_send", "ivshmem_recv"}:
+        raise ValueError(f"Unsupported queue op: {action}")
+    safe_payload = re.sub(r"\s+", "_", (payload or "IDE_MSG").strip())[:48] or "IDE_MSG"
+    res = _NATIVE_CLIENT.command(f"QUEUE_OP {clean} {int(index)} {safe_payload} {int(prio)}")
+    publish_event("debug_state", _collect_native_state())
+    return res
 
 
 def inspect_variables(name: str | None = None, backend: str = "native-rtos") -> dict[str, Any]:
@@ -1007,7 +1253,10 @@ def write_live_variable(expr: str, value: Any, backend: str = "native-rtos") -> 
         return {"ok": False, "error": "Invalid variable/element expression"}
     if not clean_val or any(c.isspace() for c in clean_val):
         return {"ok": False, "error": "Value must be a single non-empty token"}
-    return _NATIVE_CLIENT.command(f"WRITE {clean_expr} {clean_val}")
+    res = _NATIVE_CLIENT.command(f"WRITE {clean_expr} {clean_val}")
+    if res.get("ok"):
+        publish_event("debug_state", _collect_native_state())
+    return res
 
 
 def read_live_memory(
