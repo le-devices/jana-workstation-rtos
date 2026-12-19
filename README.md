@@ -40,7 +40,7 @@ jana-rtos/
 ├── docs/
 │   ├── README.md                   # Documentação pública de arquitetura e uso (Apache-2.0)
 │   ├── ACRN_HARDWARE_BRINGUP.md    # Guia de bring-up físico Intel x86_64 + ACRN Hybrid Scenario (M7)
-│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1..M7: padrões, anti-padrões e evoluções)
+│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1..M8: padrões, anti-padrões e evoluções)
 ├── configs/acrn/                   # Perfis ACRN Hybrid Scenario XML (referência padrão + VT-d opcional)
 ├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, HM, Power, IVSHMEM, Drivers Ring 3 VT-d, Slot Loader, POSIX, Shell)
 ├── include/posix/                  # Headers padrão POSIX freestanding (errno.h, fcntl.h, mqueue.h, sys/mman.h, time.h, sched.h, unistd.h, pthread.h, semaphore.h)
@@ -50,8 +50,8 @@ jana-rtos/
 ├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH, LAPIC MMIO), GDT/TSS64 graváveis por núcleo, IDT + syscall int 0x80 & transição Ring 3 iretq (isr.S/idt.c), HAL WP/NXE/SMEP/SMAP/HLT e SMP LAPIC
 ├── drivers/                        # Drivers vUART, PCI IVSHMEM e partições isoladas Ring 3 VT-d (ring3_eth.c, ring3_vtd_io.c, ring3_nvme.c)
 ├── ide/                            # JANA Studio (M6): IDE Python stdlib + UI offline HTML/JS + bridges nativas Shell Ring 3, /dev/uioX & motor de debug ao vivo (zero TCB Ring 0)
-├── tests/                          # Testes unitários no host + gcov/MC-DC + JANA Studio + release readiness (test_release_readiness.py)
-├── scripts/                        # Setup WSL2, validador ACRN XML, pre-flight deploy (acrn_deploy_check.py), manifesto público (build_release_manifest.py) e pipeline (build_and_verify.py, wp_tool.py)
+├── tests/                          # Testes host + gcov/MC-DC + JANA Studio + release readiness + QEMU Live E2E (test_qemu_e2e.py)
+├── scripts/                        # Setup WSL2, validador ACRN XML, pre-flight deploy, manifesto público, qemu_live_runner.py e pipeline (build_and_verify.py, wp_tool.py)
 ├── Makefile                        # Alvos padronizados de build, provas formais e análise estática
 ├── Dockerfile                      # Ambiente reprodutível com todo o toolchain de verificação
 └── certification/                  # [RESTRITO / PROPRIETÁRIO] Pacote de Certificação DO-178C / DO-333 para clientes
@@ -83,6 +83,8 @@ Ou via `make` (após rodar `setup-wsl.sh`):
 make verify
 make verify-seq
 make qemu
+make qemu-live
+make e2e-qemu
 make studio-test
 make studio
 make release-check

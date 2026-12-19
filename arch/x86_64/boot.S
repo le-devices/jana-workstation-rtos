@@ -156,6 +156,96 @@ gdt64_ptr:
     .word (gdt64_end - gdt64_start - 1)
     .quad gdt64_start
 
+/*
+ * Relocatable SMP AP Trampoline (copied to physical 0x8000, SIPI vector 0x08).
+ * Mailbox at 0x8F00:
+ *   0x8F00: uint64_t cr3 (boot_pml4 physical address)
+ *   0x8F08: uint64_t rsp (AP kernel stack top, 16-byte aligned)
+ *   0x8F10: uint64_t core_id (passed in %rdi)
+ *   0x8F18: uint64_t entry64 (jana_smp_ap_entry64)
+ */
+.align 16
+.global jana_ap_trampoline_start
+.global jana_ap_trampoline_end
+jana_ap_trampoline_start:
+.code16
+    cli
+    cld
+    xorw %ax, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %ss
+
+    movw $(0x8000 + (jana_ap_gdt_ptr - jana_ap_trampoline_start)), %bx
+    lgdt (%bx)
+
+    movl %cr0, %eax
+    orl  $0x00000001, %eax
+    movl %eax, %cr0
+    ljmpl $0x08, $(0x8000 + (jana_ap_pm32 - jana_ap_trampoline_start))
+
+.code32
+.align 16
+jana_ap_pm32:
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
+    movw %ax, %ss
+
+    movl 0x8F00, %eax
+    movl %eax, %cr3
+
+    movl %cr4, %eax
+    orl  $0x20, %eax
+    movl %eax, %cr4
+
+    movl $0xC0000080, %ecx
+    rdmsr
+    orl  $0x0100, %eax
+    wrmsr
+
+    movl %cr0, %eax
+    orl  $0x80010000, %eax
+    movl %eax, %cr0
+
+    ljmpl $0x18, $(0x8000 + (jana_ap_lm64 - jana_ap_trampoline_start))
+
+.code64
+.align 16
+jana_ap_lm64:
+    movw $0x20, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
+    movw %ax, %ss
+
+    movq 0x8F08, %rsp
+    movq 0x8F10, %rdi
+    movq 0x8F18, %rax
+    call *%rax
+
+.Lap_halt:
+    cli
+    hlt
+    jmp .Lap_halt
+
+.align 16
+jana_ap_gdt:
+    .quad 0x0000000000000000        /* 0x00: Null */
+    .quad 0x00CF9A000000FFFF        /* 0x08: 32-bit Code */
+    .quad 0x00CF92000000FFFF        /* 0x10: 32-bit Data */
+    .quad 0x00AF9A000000FFFF        /* 0x18: 64-bit Code */
+    .quad 0x00CF92000000FFFF        /* 0x20: 64-bit Data */
+jana_ap_gdt_end:
+
+jana_ap_gdt_ptr:
+    .word (jana_ap_gdt_end - jana_ap_gdt - 1)
+    .long (0x8000 + (jana_ap_gdt - jana_ap_trampoline_start))
+jana_ap_trampoline_end:
+
 .section .boot_tables, "aw", @nobits
 .align 4096
 .global boot_pml4
@@ -164,6 +254,7 @@ boot_pml4:
 .global boot_pdpt
 boot_pdpt:
     .skip 4096
+.global boot_pd
 boot_pd:
     .skip 4096
 .global boot_pd_mmio

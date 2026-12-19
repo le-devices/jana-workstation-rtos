@@ -23,7 +23,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from ide import IDE_ROOT  # noqa: E402
-from ide import acrn_assistant, codegen, debug_engine, deploy_flow, sdd_lsp, tsp_tools, verification_panel  # noqa: E402
+from ide import acrn_assistant, codegen, debug_engine, deploy_flow, qemu_live, sdd_lsp, tsp_tools, verification_panel  # noqa: E402
 
 WEB_DIR = IDE_ROOT / "web"
 
@@ -102,6 +102,8 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(tsp_tools.get_health_monitor_view())
             elif route == "/api/debug/status":
                 self._send_json(tsp_tools.get_debug_tools_status())
+            elif route == "/api/qemu/live/status":
+                self._send_json(qemu_live.get_qemu_live_status())
             elif route == "/api/debug/state":
                 backend = (qs.get("backend") or ["native-rtos"])[0]
                 mem_target = (qs.get("mem_target") or ["g_telemetry_samples"])[0]
@@ -385,6 +387,24 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(deploy_flow.run_end_to_end_slot_deploy_flow(slot_id=int(body.get("slot_id", 0))))
             elif route == "/api/ipc/exchange":
                 self._send_json(deploy_flow.run_linux_rtos_ivshmem_exchange(message_text=str(body.get("message", "JANA_STUDIO_PING"))))
+            elif route == "/api/qemu/live/start":
+                self._send_json(qemu_live.start_qemu_live(smp=int(body.get("smp", 2)), force_rebuild=bool(body.get("force_rebuild", False))))
+            elif route == "/api/qemu/live/stop":
+                self._send_json(qemu_live.stop_qemu_live())
+            elif route == "/api/qemu/live/shell":
+                self._send_json(qemu_live.send_vuart_command(cmd=str(body.get("cmd", "status"))))
+            elif route == "/api/qemu/live/ivshmem":
+                self._send_json(qemu_live.exchange_ivshmem_live(message_text=str(body.get("message", "JANA_QEMU_PING"))))
+            elif route == "/api/qemu/live/deploy":
+                self._send_json(
+                    qemu_live.deploy_elf_to_live_qemu(
+                        slot_id=int(body.get("slot_id", 0)),
+                        app_name=str(body.get("app_name", "live_app")),
+                        run_seconds=float(body.get("run_seconds", 0.25)),
+                    )
+                )
+            elif route == "/api/qemu/live/gdb-probe":
+                self._send_json(qemu_live.probe_gdb_stub())
             else:
                 self._send_json({"error": f"Unknown POST endpoint: {route}"}, status=404)
         except Exception as exc:
@@ -399,6 +419,7 @@ class JanaThreadingServer(http.server.ThreadingHTTPServer):
     def shutdown(self) -> None:
         self._jana_stopping = True
         debug_engine._stop_runner()
+        qemu_live.stop_qemu_live()
         super().shutdown()
 
 

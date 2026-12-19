@@ -306,6 +306,35 @@
           <pre id="ipc-out" class="output-box mt-sm"></pre>
         </div>
       </div>
+
+      <div class="panel mt">
+        <div class="panel-hdr">
+          <h3>QEMU Live End-to-End Runtime (SMP -smp 2 + vUART TCP + IVSHMEM BAR2 + Ring 3 ELF64 + GDB)</h3>
+          <div class="row-actions">
+            <span id="qemu-live-badge" class="badge">STOPPED</span>
+            <button class="btn" id="btn-ql-start">Start QEMU Live</button>
+            <button class="btn-sm" id="btn-ql-stop">Stop</button>
+          </div>
+        </div>
+        <div class="grid-2 mt-sm">
+          <div>
+            <pre id="ql-transcript" class="terminal-box"></pre>
+            <div class="row-actions mt-sm">
+              <input id="ql-cmd-input" class="input flex1" placeholder="vUART command to live QEMU (status, cores, ps, hm, power, help)..." />
+              <button class="btn-sm" id="btn-ql-send">Send vUART</button>
+            </div>
+          </div>
+          <div>
+            <div class="row-actions">
+              <input id="ql-ipc-input" class="input flex1" value="JANA_QEMU_PING" maxlength="28" />
+              <button class="btn-sm" id="btn-ql-ipc">Live IVSHMEM</button>
+              <button class="btn-sm" id="btn-ql-deploy">Deploy Ring 3 ELF64</button>
+              <button class="btn-sm" id="btn-ql-gdb">Probe GDB</button>
+            </div>
+            <pre id="ql-out" class="output-box mt-sm"></pre>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- TAB 6: Interactive Live Debugger, Execution Control, Threads, Queues & Watchpoints -->

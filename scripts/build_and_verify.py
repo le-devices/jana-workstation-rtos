@@ -546,6 +546,10 @@ def substage_qemu(log: list[str]) -> str | None:
             "qemu-system-x86_64",
             "-cpu",
             "Broadwell",
+            "-smp",
+            "2",
+            "-m",
+            "256M",
             "-cdrom",
             str(qemu_iso),
             "-display",
@@ -638,6 +642,21 @@ def stage_release_readiness(log: list[str]) -> str | None:
         return None
     run_cmd(["python3", "-m", "unittest", "tests/test_release_readiness.py", "-v"], timeout=180, log=log)
     log.append(f"[PASS] Prontidão de Release v1.0.0 (53/53 HLRs + ACRN Pre-Flight + Manifestos) aprovada ({time.monotonic() - t0:.2f}s).")
+    return None
+
+
+def stage_qemu_e2e(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6h/6] QEMU Live End-to-End (SMP + vUART + IVSHMEM BAR2 + Ring 3 ELF64 + GDB) (M8) ===")
+    e2e_test = REPO_ROOT / "tests" / "test_qemu_e2e.py"
+    if not e2e_test.exists():
+        log.append("[SKIP] Suite QEMU E2E ausente.")
+        return None
+    if not (shutil.which("qemu-system-x86_64") and shutil.which("grub-mkrescue")):
+        log.append("[SKIP] qemu-system-x86_64/grub-mkrescue ausentes.")
+        return "qemu-e2e"
+    run_cmd(["python3", "-m", "unittest", "tests/test_qemu_e2e.py", "-v"], timeout=180, log=log)
+    log.append(f"[PASS] QEMU Live End-to-End (SMP -smp 2 + IVSHMEM BAR2 + Ring 3 ELF64 + GDB) aprovado ({time.monotonic() - t0:.2f}s).")
     return None
 
 
@@ -759,6 +778,14 @@ def main() -> int:
     finally:
         emit_lines(rel_log)
 
+    e2e_log: list[str] = []
+    try:
+        sk_e2e = stage_qemu_e2e(e2e_log)
+        if sk_e2e:
+            skipped.append(sk_e2e)
+    finally:
+        emit_lines(e2e_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -766,14 +793,14 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 7 (v1.0.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 8 (v1.1.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
         print(
-            f"JANA RTOS Workstation Milestone 7 (v1.0.0): 6/6 GATES + JANA STUDIO + RELEASE READINESS APROVADOS! "
+            f"JANA RTOS Workstation Milestone 8 (v1.1.0): 6/6 GATES + JANA STUDIO + RELEASE + QEMU E2E APROVADOS! "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
     print("========================================================")

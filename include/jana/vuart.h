@@ -12,6 +12,7 @@
 
 jana_status_t jana_vuart_init(void);
 jana_status_t jana_vuart_putc(char ch);
+bool jana_vuart_try_getc(char *out_ch);
 jana_status_t jana_vuart_puts(const char *str);
 jana_status_t jana_vuart_put_u32(uint32_t value);
 

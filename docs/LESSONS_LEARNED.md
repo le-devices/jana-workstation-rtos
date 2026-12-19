@@ -210,3 +210,21 @@ Este documento consolida a memória técnica empírica do projeto **JANA RTOS Wo
 ### Evoluções de Engenharia Aplicadas no M7
 1. **Fechamento formal documental (`certification/docs/08-sas-accomplishment-summary.md` e `07-mcdc-coverage-report.md`):** Consolidação do SAS DO-178C/DO-333 com métricas exatas, matriz CAST-32A/DO-330 e lista explícita de itens em aberto para HIL em hardware Intel físico.
 2. **Automação de *release* e implantação ACRN (`Makefile`, `scripts/build_and_verify.py`, `docs/ACRN_HARDWARE_BRINGUP.md`):** Adição dos alvos `make release-check`, `make evidence-bundle` e estágio `[6g/6]` garantindo reprodutibilidade integral do pacote `v1.0.0`.
+
+---
+
+## 11. Lições Consolidadas do Milestone 8 — QEMU Live E2E, SMP Vivo & Ring 3 Slot Runner (*Kaizen*)
+
+### O que deu certo (Padrões replicados no M8)
+1. **Trampoline SMP AP relocável em `0x8000` com mailbox fixo em `0x8F00` (`arch/x86_64/boot.S`, `smp.c`):** Colocar `.code16` → `.code32` → `.code64` e GDT embutida com offsets relativos à base `0x8000` (e escrever mailbox/código via `jana_mmio_write8`/`write64` sob `DEV-001`) trouxe AP1 online via `INIT-SIPI-SIPI` com zero relocações, zero `#PF` e zero violações `clang-analyzer-core.FixedAddressDereference`.
+2. **Isolamento real W^X por slot em `slot_pml4[s]` sob `CR4.SMEP`/`SMAP`/`NXE`:** Copiar `boot_pd[0..511]` (`US=0` supervisor-only) e substituir apenas a entrada de 2 MiB que cobre `slot_base` por `slot_pt[s]` (`code` `RO+X`, `data` `RW+NX`, `stack` `RW+NX` com páginas-guarda não mapeadas) permitiu executar aplicações ELF64 compiladas dinamicamente pelo Studio em Ring 3 real com preempção por PIT IRQ0 e *scrub* de hardware em `uninstall` — sem alterar uma linha dos 15 módulos C verificados.
+3. **Integrações `qemu-live` desacopladas (`ide/qemu_live.py`, `scripts/qemu_live_runner.py`, `tests/test_qemu_e2e.py`):** Testar vUART TCP, IVSHMEM BAR2 real (`/dev/shm` ↔ `jana_linux_peer`), mailbox ELF64 (`0x2000`), execução Ring 3 e GDB RSP (`-gdb tcp:127.0.0.1:<port>`) dentro de `JanaThreadingServer` (encerrando QEMU em `shutdown()`) validou ponta a ponta o fluxo real sem processos órfãos.
+
+### O que deu errado (Anti-padrões evitados/corrigidos no M8)
+1. **Selftest sobrescrevendo estado de hardware real (`g_ivshmem_dev` em `kernel/kmain.c`):** `jana_test_ivshmem_and_ipc` executava `jana_ivshmem_init_from_bars(&g_ivshmem_dev, &sim_bars, 1U)` após `jana_ivshmem_probe_pci`, trocando o `BAR2` real do QEMU (`0xfe000000`) por `0x20000000`; `info tlb` no monitor QEMU revelou o mapeamento errado em segundos. Preservar os BARs PCI reais em `g_ivshmem_pci_dev` resolveu imediatamente.
+2. **Símbolo `boot_pd` não exportado (`.global`) e `ipc_msg_t.payload` `uint32_t`:** Esquecer `.global boot_pd` em `boot.S` e tipar `jana_smp_spsc_roundtrip` com `uint64_t` em vez de `uint32_t` foram barrados imediatamente por `ld` e `-Werror=conversion`.
+3. **Cache local `.frama-c/` incluído em `build_release_manifest.py`:** Ao gerar o manifesto público `v1.0.0`, `.frama-c/` (ignorado pelo `.gitignore`, `3527` arquivos) não estava em `EXCLUDED_DIRS`; adicioná-lo reduziu o manifesto para os exatos `96` arquivos públicos `Apache-2.0` e acelerou `test_release_readiness.py` de `~38s` para `~6s`.
+
+### Evoluções de Engenharia Aplicadas no M8
+1. **Runtime contínuo QEMU + painel na UI do Studio (`make qemu-live`, `make e2e-qemu`, aba Shell & Deploy):** Comunicação ao vivo RTOS ↔ Linux/Studio via vUART TCP e BAR2 IVSHMEM real + deploy ELF64 Ring 3 + GDB stub.
+2. **Pipeline mestre expandido (`[6d/6]` com `-smp 2` e `[6h/6]` `tests/test_qemu_e2e.py`):** Validação contínua de boot SMP multicore e execução real ponta a ponta no QEMU.

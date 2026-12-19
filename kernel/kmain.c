@@ -21,6 +21,7 @@
 #include "jana/hm.h"
 #include "jana/ivshmem.h"
 #include "jana/ivshmem_ipc.h"
+#include "jana/live_elf_mailbox.h"
 #include "jana/mc_sched.h"
 #include "jana/net_eth.h"
 #include "jana/nvme_raw.h"
@@ -120,6 +121,7 @@ static jana_shell_parsed_t g_shell_parsed;
 static jana_shell_telemetry_t g_shell_telem;
 static char g_shell_out[JANA_SHELL_OUT_MAX];
 static jana_ivshmem_device_t g_ivshmem_dev;
+static jana_ivshmem_device_t g_ivshmem_pci_dev;
 static jana_ivshmem_wire_t g_ivshmem_wire;
 static jana_slot_table_t g_slot_table;
 static jana_elf64_image_t g_elf_img;
@@ -132,6 +134,16 @@ static jana_pwr_state_t g_pwr_state;
 static jana_eth_state_t g_eth_state;
 static jana_vtd_io_state_t g_vtd_io_state;
 static jana_nvme_state_t g_nvme_state;
+static jana_ivshmem_wire_t *g_ivshmem_live_wire = NULL;
+static jana_live_elf_mailbox_t *g_ivshmem_live_mailbox = NULL;
+#ifdef JANA_QEMU_LIVE_RUNTIME
+static jana_slot_ctx_t g_slot_ctx[JANA_LIVE_SLOT_COUNT];
+static jana_elf64_image_t g_live_elf_img;
+static char g_live_line[JANA_SHELL_LINE_MAX];
+static uint64_t g_last_linux_hb_seen = 0ULL;
+static jana_ivshmem_msg_t g_live_ipc_in;
+static jana_ivshmem_msg_t g_live_ipc_out;
+#endif
 
 static void jana_wr_le16(uint8_t *buf, uint32_t off, uint16_t val)
 {
@@ -518,8 +530,11 @@ static bool jana_test_ivshmem_and_ipc(void)
         return false;
     }
     pci_present = g_ivshmem_dev.present;
-    if (pci_present && (jana_ivshmem_validate_bars(&g_ivshmem_dev.bars) != JANA_OK)) {
-        return false;
+    if (pci_present) {
+        if (jana_ivshmem_validate_bars(&g_ivshmem_dev.bars) != JANA_OK) {
+            return false;
+        }
+        g_ivshmem_pci_dev = g_ivshmem_dev;
     }
 
     if (jana_ivshmem_decode_bar_pair(0U, 0U, 0U, 0U, &bar_phys, &bar_size, &is64) != JANA_OK) {
@@ -1179,8 +1194,333 @@ static bool jana_run_selftest(void)
         return false;
     }
 
+    {
+        uint32_t online = jana_smp_boot_aps(JANA_SELFTEST_CORES);
+        if (online >= 2U) {
+            uint32_t rtag = 0U;
+            uint32_t rpl = 0U;
+            if ((jana_smp_spsc_roundtrip(0x10U, 0x12345678U, &rtag, &rpl) != JANA_OK) ||
+                (rtag != 0x11U) ||
+                (rpl != (0x12345678U ^ 0xA5A5A5A5U))) {
+                return false;
+            }
+            jana_kprint("[JANA] M8 smp_ap_live=OK online_cores=");
+            (void)jana_vuart_put_u32(online);
+            jana_kprint(" spsc_rt=OK\n");
+        } else {
+            jana_kprint("[JANA] M8 smp_ap_live=SINGLE_CPU online_cores=1\n");
+        }
+    }
+
+    if (g_ivshmem_pci_dev.present) {
+        uint64_t bar2_va = 0ULL;
+        if (jana_arch_map_ivshmem_bar2(g_ivshmem_pci_dev.bars.bar2_phys,
+                                       g_ivshmem_pci_dev.bars.bar2_size,
+                                       g_protections.nxe_enabled,
+                                       &bar2_va) != JANA_OK) {
+            return false;
+        }
+        g_ivshmem_live_wire = (jana_ivshmem_wire_t *)(uintptr_t)bar2_va;
+        g_ivshmem_live_mailbox =
+            (jana_live_elf_mailbox_t *)(uintptr_t)(bar2_va + JANA_LIVE_ELF_MAILBOX_OFFSET);
+        if (jana_ivshmem_wire_validate(g_ivshmem_live_wire) != JANA_OK) {
+            if (jana_ivshmem_wire_init(g_ivshmem_live_wire) != JANA_OK) {
+                return false;
+            }
+        }
+        jana_kprint("[JANA] M8 ivshmem_bar2=OK\n");
+    }
+
     return true;
 }
+
+#ifdef JANA_QEMU_LIVE_RUNTIME
+static void jana_live_zero_slot_ctx(jana_slot_ctx_t *ctx)
+{
+    uint8_t *p = (uint8_t *)ctx;
+    size_t i = 0U;
+
+    for (i = 0U; i < sizeof(*ctx); i++) {
+        p[i] = 0U;
+    }
+}
+
+static void jana_live_print_hex64(uint64_t val)
+{
+    static const char hex_digits[16] = {
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
+    char buf[19];
+    uint32_t i = 0U;
+
+    buf[0] = '0';
+    buf[1] = 'x';
+    for (i = 0U; i < 16U; i++) {
+        uint32_t shift = (15U - i) * 4U;
+        buf[2U + i] = hex_digits[(val >> shift) & 0xFULL];
+    }
+    buf[18] = '\0';
+    jana_kprint(buf);
+}
+
+static void jana_live_refresh_telemetry(void)
+{
+    uint32_t s = 0U;
+    struct timespec now = { .tv_sec = 0, .tv_nsec = 0 };
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+        g_shell_telem.mono_sec = (int64_t)now.tv_sec;
+        g_shell_telem.mono_nsec = now.tv_nsec;
+    }
+    g_shell_telem.num_cores = jana_smp_get_online_count();
+    g_shell_telem.op_mode = g_slot_table.op_mode;
+    for (s = 0U; s < JANA_LIVE_SLOT_COUNT; s++) {
+        g_shell_telem.slot_states[s] = g_slot_table.slots[s].state;
+    }
+    for (s = 0U; s < g_mc_sched.num_cores; s++) {
+        g_shell_telem.core_major_frames[s] = g_mc_sched.core_states[s].major_frame_count;
+        g_shell_telem.core_active_partition[s] = g_mc_sched.core_states[s].active_partition_id;
+    }
+    if (g_ivshmem_live_wire != NULL) {
+        uint32_t c_r2l = 0U;
+        uint32_t c_l2r = 0U;
+        g_shell_telem.ivshmem_present = true;
+        g_shell_telem.ivshmem_ipc_ready = (jana_ivshmem_wire_validate(g_ivshmem_live_wire) == JANA_OK);
+        if (jana_ivshmem_ring_count(g_ivshmem_live_wire, JANA_IVSHMEM_DIR_RTOS_TO_LINUX, &c_r2l) == JANA_OK) {
+            g_shell_telem.ipc_rtos_to_linux_cnt = c_r2l;
+        }
+        if (jana_ivshmem_ring_count(g_ivshmem_live_wire, JANA_IVSHMEM_DIR_LINUX_TO_RTOS, &c_l2r) == JANA_OK) {
+            g_shell_telem.ipc_linux_to_rtos_cnt = c_l2r;
+        }
+    }
+}
+
+static void jana_live_print_status_ext(void)
+{
+    jana_kprint("live: smp_online=");
+    (void)jana_vuart_put_u32(jana_smp_get_online_count());
+    jana_kprint(" ap1_ticks=");
+    (void)jana_vuart_put_u32(jana_smp_get_ap_ticks(1U));
+    jana_kprint(" ivshmem=");
+    jana_kprint((g_ivshmem_live_wire != NULL) ? "LIVE" : "OFF");
+    jana_kprint(" slot0_steps=");
+    (void)jana_vuart_put_u32(g_slot_ctx[0].run_steps);
+    jana_kprint(" slot0_preempts=");
+    (void)jana_vuart_put_u32(g_slot_ctx[0].preempt_count);
+    jana_kprint(" slot0_yields=");
+    (void)jana_vuart_put_u32(g_slot_ctx[0].yield_count);
+    jana_kprint(" slot0_faults=");
+    (void)jana_vuart_put_u32(g_slot_ctx[0].fault_count);
+    jana_kprint(" slot0_hb=");
+    jana_live_print_hex64(g_slot_ctx[0].last_heartbeat_word);
+    jana_kprint("\n");
+}
+
+static void jana_live_echo_pack_ack(const jana_ivshmem_msg_t *in_msg, jana_ivshmem_msg_t *out_msg)
+{
+    uint8_t raw[JANA_IVSHMEM_IPC_MAX_BYTES];
+    uint32_t i = 0U;
+    uint32_t out_len = 0U;
+    uint32_t in_len = in_msg->payload_bytes;
+
+    if (in_len > JANA_IVSHMEM_IPC_MAX_BYTES) {
+        in_len = JANA_IVSHMEM_IPC_MAX_BYTES;
+    }
+    raw[0] = (uint8_t)'A';
+    raw[1] = (uint8_t)'C';
+    raw[2] = (uint8_t)'K';
+    raw[3] = (uint8_t)':';
+    out_len = 4U;
+    for (i = 0U; (i < in_len) && (out_len < JANA_IVSHMEM_IPC_MAX_BYTES); i++) {
+        uint32_t w = i / 8U;
+        uint32_t b = (i % 8U) * 8U;
+        raw[out_len] = (uint8_t)((in_msg->words[w] >> b) & 0xFFULL);
+        out_len += 1U;
+    }
+    for (i = 0U; i < JANA_IVSHMEM_IPC_WORDS; i++) {
+        out_msg->words[i] = 0ULL;
+    }
+    out_msg->seq = in_msg->seq;
+    out_msg->msg_type = in_msg->msg_type;
+    out_msg->payload_bytes = out_len;
+    for (i = 0U; i < out_len; i++) {
+        uint32_t w = i / 8U;
+        uint32_t b = (i % 8U) * 8U;
+        out_msg->words[w] |= ((uint64_t)raw[i] << b);
+    }
+}
+
+static void jana_live_poll_ivshmem(void)
+{
+    if (g_ivshmem_live_wire == NULL) {
+        return;
+    }
+    if (jana_ivshmem_wire_validate(g_ivshmem_live_wire) != JANA_OK) {
+        return;
+    }
+    (void)jana_ivshmem_pulse_heartbeat(g_ivshmem_live_wire);
+    if (g_ivshmem_live_wire->linux_heartbeat > g_last_linux_hb_seen) {
+        g_last_linux_hb_seen = g_ivshmem_live_wire->linux_heartbeat;
+        (void)jana_hm_hb_feed(&g_hm_hb, g_last_linux_hb_seen);
+    }
+    while (jana_ivshmem_recv(g_ivshmem_live_wire, JANA_IVSHMEM_DIR_LINUX_TO_RTOS,
+                             &g_live_ipc_in) == JANA_OK) {
+        jana_live_echo_pack_ack(&g_live_ipc_in, &g_live_ipc_out);
+        (void)jana_ivshmem_send(g_ivshmem_live_wire, JANA_IVSHMEM_DIR_RTOS_TO_LINUX,
+                                &g_live_ipc_out);
+    }
+}
+
+static void jana_live_handle_command(const char *line, size_t line_len)
+{
+    size_t out_len = 0U;
+    const jana_elf64_image_t *img_ptr = NULL;
+    uint32_t slot_id = 0U;
+    bool is_install = false;
+    bool is_uninstall = false;
+    bool has_mbox_elf = false;
+    uint32_t mbox_elf_sz = 0U;
+
+    jana_live_refresh_telemetry();
+    if (jana_shell_parse_line(line, line_len, &g_shell_parsed) != JANA_OK) {
+        jana_kprint("err: parse failed\n");
+        return;
+    }
+
+    is_install = (g_shell_parsed.cmd_id == JANA_SHELL_CMD_APP) &&
+                 (g_shell_parsed.subcmd == JANA_SHELL_SUB_APP_INSTALL) &&
+                 g_shell_parsed.has_slot_arg;
+    is_uninstall = (g_shell_parsed.cmd_id == JANA_SHELL_CMD_APP) &&
+                   (g_shell_parsed.subcmd == JANA_SHELL_SUB_APP_UNINSTALL) &&
+                   g_shell_parsed.has_slot_arg;
+    slot_id = g_shell_parsed.target_slot;
+
+    if (is_install && (g_ivshmem_live_mailbox != NULL) &&
+        (g_ivshmem_live_mailbox->magic == JANA_LIVE_ELF_MAILBOX_MAGIC) &&
+        (g_ivshmem_live_mailbox->ready == 1U) &&
+        (g_ivshmem_live_mailbox->slot_id == slot_id) &&
+        (g_ivshmem_live_mailbox->elf_size >= JANA_ELF_EHDR_SIZE) &&
+        (g_ivshmem_live_mailbox->elf_size <= JANA_LIVE_ELF_MAX_BYTES)) {
+        size_t hdr_len = (size_t)g_ivshmem_live_mailbox->elf_size;
+        if (hdr_len > JANA_ELF_HDR_BUF_MAX) {
+            hdr_len = JANA_ELF_HDR_BUF_MAX;
+        }
+        if (jana_slot_parse_elf64(&g_ivshmem_live_mailbox->elf_bytes[0], hdr_len,
+                                  g_ivshmem_live_mailbox->integrity_tag,
+                                  &g_live_elf_img) == JANA_OK) {
+            img_ptr = &g_live_elf_img;
+            has_mbox_elf = true;
+            mbox_elf_sz = g_ivshmem_live_mailbox->elf_size;
+        }
+    }
+
+    (void)jana_shell_dispatch(&g_shell_parsed, &g_slot_table, img_ptr,
+                              &g_shell_telem, g_shell_out, sizeof(g_shell_out), &out_len);
+    jana_kprint(g_shell_out);
+
+    if (is_install && has_mbox_elf && (slot_id < JANA_LIVE_SLOT_COUNT) &&
+        (g_slot_table.slots[slot_id].state == JANA_SLOT_INSTALLED)) {
+        uint64_t pml4_phys = 0ULL;
+        uint64_t entry_rip = 0ULL;
+        uint64_t user_rsp = 0ULL;
+        jana_live_zero_slot_ctx(&g_slot_ctx[slot_id]);
+        if (jana_arch_slot_load_elf(slot_id,
+                                    &g_ivshmem_live_mailbox->elf_bytes[0],
+                                    (size_t)mbox_elf_sz,
+                                    &g_live_elf_img,
+                                    g_protections.nxe_enabled,
+                                    &pml4_phys, &entry_rip, &user_rsp) == JANA_OK) {
+            g_slot_ctx[slot_id].pml4_phys = pml4_phys;
+            g_slot_ctx[slot_id].rip = entry_rip;
+            g_slot_ctx[slot_id].rsp = user_rsp;
+            g_slot_ctx[slot_id].rflags = 0x0202ULL;
+            g_slot_ctx[slot_id].active = true;
+            g_ivshmem_live_mailbox->ready = 0U;
+            jana_kprint("live: slot_pml4_loaded=OK\n");
+        } else {
+            jana_kprint("live: slot_pml4_loaded=FAIL\n");
+        }
+    }
+
+    if (is_uninstall && (slot_id < JANA_LIVE_SLOT_COUNT) &&
+        (g_slot_table.slots[slot_id].state == JANA_SLOT_EMPTY)) {
+        (void)jana_arch_slot_scrub(slot_id);
+        jana_live_zero_slot_ctx(&g_slot_ctx[slot_id]);
+        jana_kprint("live: slot_hw_scrubbed=OK\n");
+    }
+
+    if ((g_shell_parsed.cmd_id == JANA_SHELL_CMD_STATUS) ||
+        (g_shell_parsed.cmd_id == JANA_SHELL_CMD_PS) ||
+        (g_shell_parsed.cmd_id == JANA_SHELL_CMD_CORES)) {
+        jana_live_print_status_ext();
+    }
+}
+
+static void jana_live_runtime_loop(void)
+{
+    size_t line_pos = 0U;
+    uint32_t loop_iter = 0U;
+    uint32_t s = 0U;
+
+    for (s = 0U; s < JANA_LIVE_SLOT_COUNT; s++) {
+        jana_live_zero_slot_ctx(&g_slot_ctx[s]);
+    }
+    jana_pic_pit_setup_irq0_1khz();
+    jana_kprint("[JANA-LIVE] READY\njana> ");
+
+    for (;;) {
+        char ch = '\0';
+        uint32_t rx_budget = 0U;
+
+        for (rx_budget = 0U; (rx_budget < 64U) && jana_vuart_try_getc(&ch); rx_budget++) {
+            if ((ch == '\n') || (ch == '\r')) {
+                if (line_pos > 0U) {
+                    g_live_line[line_pos] = '\0';
+                    jana_live_handle_command(g_live_line, line_pos);
+                    line_pos = 0U;
+                    jana_kprint("jana> ");
+                }
+            } else if ((ch == '\b') || ((uint8_t)ch == 0x7FU)) {
+                if (line_pos > 0U) {
+                    line_pos -= 1U;
+                }
+            } else if (line_pos < (JANA_SHELL_LINE_MAX - 1U)) {
+                g_live_line[line_pos] = ch;
+                line_pos += 1U;
+            }
+        }
+
+        jana_live_poll_ivshmem();
+
+        for (s = 0U; s < JANA_LIVE_SLOT_COUNT; s++) {
+            if ((g_slot_table.slots[s].state == JANA_SLOT_RUNNING) &&
+                g_slot_ctx[s].active &&
+                !g_slot_ctx[s].exited &&
+                !g_slot_ctx[s].faulted) {
+                jana_idt_set_active_partition(s);
+                jana_idt_set_slot_ctx(&g_slot_ctx[s], JANA_SLOT_RUN_QUANTUM_TICKS);
+                jana_arch_run_slot_quantum(&g_slot_ctx[s]);
+                (void)jana_posix_system_clock_tick();
+            }
+        }
+
+        loop_iter += 1U;
+        if ((loop_iter & 0x0FFFU) == 0U) {
+            uint32_t part_c0 = 0U;
+            bool sw_c0 = false;
+            (void)jana_mc_sched_tick_core(&g_mc_sched, 0U, &part_c0, &sw_c0);
+            if (jana_smp_get_online_count() >= 2U) {
+                uint32_t rt_tag = 0U;
+                uint32_t rt_pl = 0U;
+                (void)jana_smp_spsc_roundtrip(loop_iter, loop_iter, &rt_tag, &rt_pl);
+            }
+        }
+
+        jana_cpu_pause();
+    }
+}
+#endif
 
 void jana_kmain(void)
 {
@@ -1198,5 +1538,10 @@ void jana_kmain(void)
 
 #ifdef JANA_QEMU_TEST_EXIT
     jana_outb(0x00F4U, (uint8_t)(ok ? 0x00U : 0x01U));
+#endif
+#ifdef JANA_QEMU_LIVE_RUNTIME
+    if (ok) {
+        jana_live_runtime_loop();
+    }
 #endif
 }

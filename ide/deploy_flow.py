@@ -243,11 +243,18 @@ void _start(void);
 
 void _start(void)
 {{
+    uint64_t iter = 0ULL;
+
     if (jana_{app_name}_init(&g_entry_state) == JANA_OK) {{
         (void)jana_{app_name}_step(&g_entry_state, (uint64_t)g_slot_marker);
     }}
     for (;;) {{
-        __asm__ volatile ("pause");
+        uint64_t sys_num = 3ULL;
+        uint64_t hb_val = (uint64_t)g_slot_marker + iter;
+        __asm__ volatile("int $0x80" : "+a"(sys_num) : "D"(hb_val) : "memory");
+        sys_num = 4ULL;
+        __asm__ volatile("int $0x80" : "+a"(sys_num) : : "memory");
+        iter += 1ULL;
     }}
 }}
 """

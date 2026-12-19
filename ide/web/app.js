@@ -1158,6 +1158,55 @@ document.getElementById("btn-run-ipc").onclick = async () => {
   document.getElementById("ipc-out").textContent = JSON.stringify(res, null, 2);
 };
 
+/* ---------- QEMU LIVE E2E (M8) ---------- */
+function renderQemuLiveStatus(st) {
+  const badge = document.getElementById("qemu-live-badge");
+  if (!badge) return;
+  if (st && st.running) {
+    badge.textContent = `RUNNING | SMP=${st.smp} | vUART:${st.vuart_port} | GDB:${st.gdb_remote}`;
+    badge.className = "badge ok";
+  } else {
+    badge.textContent = "STOPPED";
+    badge.className = "badge";
+  }
+}
+
+document.getElementById("btn-ql-start").onclick = async () => {
+  document.getElementById("ql-out").textContent = "Starting live QEMU (-smp 2 + IVSHMEM BAR2 + vUART + GDB)...";
+  const st = await apiPost("/api/qemu/live/start", { smp: 2 });
+  renderQemuLiveStatus(st);
+  document.getElementById("ql-transcript").textContent = st.boot_log || "";
+  document.getElementById("ql-out").textContent = JSON.stringify(st, null, 2);
+};
+document.getElementById("btn-ql-stop").onclick = async () => {
+  const st = await apiPost("/api/qemu/live/stop", {});
+  renderQemuLiveStatus(st);
+  document.getElementById("ql-out").textContent = JSON.stringify(st, null, 2);
+};
+document.getElementById("btn-ql-send").onclick = async () => {
+  const inp = document.getElementById("ql-cmd-input");
+  const cmd = inp.value.trim() || "status";
+  const res = await apiPost("/api/qemu/live/shell", { cmd });
+  const term = document.getElementById("ql-transcript");
+  term.textContent += `\njana> ${cmd}\n${res.output || ""}\n`;
+  term.scrollTop = term.scrollHeight;
+  inp.value = "";
+};
+document.getElementById("btn-ql-ipc").onclick = async () => {
+  const msg = document.getElementById("ql-ipc-input").value.trim() || "JANA_QEMU_PING";
+  const res = await apiPost("/api/qemu/live/ivshmem", { message: msg });
+  document.getElementById("ql-out").textContent = JSON.stringify(res, null, 2);
+};
+document.getElementById("btn-ql-deploy").onclick = async () => {
+  document.getElementById("ql-out").textContent = "Uploading ELF64 via IVSHMEM mailbox & executing in Ring 3 PML4...";
+  const res = await apiPost("/api/qemu/live/deploy", { slot_id: 0 });
+  document.getElementById("ql-out").textContent = JSON.stringify(res, null, 2);
+};
+document.getElementById("btn-ql-gdb").onclick = async () => {
+  const res = await apiPost("/api/qemu/live/gdb-probe", {});
+  document.getElementById("ql-out").textContent = JSON.stringify(res, null, 2);
+};
+
 /* ---------- TAB 6: LIVE DEBUGGER v3 (EXEC CONTROL, THREADS, QUEUES, WATCHPOINTS, SSE) ---------- */
 
 function formatMemoryDump(memObj) {

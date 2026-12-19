@@ -19,6 +19,7 @@
 .global jana_isr_syscall
 .global jana_isr_default
 .global jana_arch_enter_ring3_selftest
+.global jana_arch_run_slot_quantum
 
 .type jana_isr_de, @function
 jana_isr_de:
@@ -146,6 +147,72 @@ jana_arch_enter_ring3_selftest:
     movl $1, %eax
     ret
 
+.type jana_arch_run_slot_quantum, @function
+jana_arch_run_slot_quantum:
+    pushq %rbx
+    pushq %rbp
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+
+    movq %cr3, %rax
+    movq %rax, g_slot_kernel_cr3(%rip)
+    leaq .Lslot_resume(%rip), %rax
+    movq %rax, g_ring3_resume_rip(%rip)
+    movq %rsp, g_ring3_resume_rsp(%rip)
+
+    /* Load slot disjoint PML4 into CR3 (offset 144) */
+    movq 144(%rdi), %rax
+    movq %rax, %cr3
+
+    movw $0x23, %ax
+    movw %ax, %ds
+    movw %ax, %es
+
+    /* Build iretq frame: SS, RSP (128), RFLAGS (136 | IF), CS, RIP (120) */
+    pushq $0x23
+    pushq 128(%rdi)
+    movq 136(%rdi), %rax
+    orq  $0x0202, %rax
+    andq $0x0000000000000FFF, %rax
+    pushq %rax
+    pushq $0x1B
+    pushq 120(%rdi)
+
+    /* Restore Ring 3 GPRs from jana_slot_ctx_t (restore rdi last) */
+    movq 0(%rdi), %rax
+    movq 8(%rdi), %rbx
+    movq 16(%rdi), %rcx
+    movq 24(%rdi), %rdx
+    movq 32(%rdi), %rsi
+    movq 48(%rdi), %rbp
+    movq 56(%rdi), %r8
+    movq 64(%rdi), %r9
+    movq 72(%rdi), %r10
+    movq 80(%rdi), %r11
+    movq 88(%rdi), %r12
+    movq 96(%rdi), %r13
+    movq 104(%rdi), %r14
+    movq 112(%rdi), %r15
+    movq 40(%rdi), %rdi
+    iretq
+
+.Lslot_resume:
+    movq g_slot_kernel_cr3(%rip), %rax
+    movq %rax, %cr3
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %ss
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbp
+    popq %rbx
+    ret
+
 .section .bss
 .align 8
 .global g_ring3_resume_rip
@@ -153,4 +220,7 @@ g_ring3_resume_rip:
     .quad 0
 .global g_ring3_resume_rsp
 g_ring3_resume_rsp:
+    .quad 0
+.global g_slot_kernel_cr3
+g_slot_kernel_cr3:
     .quad 0

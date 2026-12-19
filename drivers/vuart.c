@@ -15,6 +15,7 @@
 #define JANA_UART_REG_LCR        3U
 #define JANA_UART_REG_MCR        4U
 #define JANA_UART_REG_LSR        5U
+#define JANA_UART_LSR_DR         0x01U
 #define JANA_UART_LSR_THRE       0x20U
 #define JANA_UART_LCR_DLAB       0x80U
 #define JANA_UART_LCR_8N1        0x03U
@@ -49,6 +50,23 @@ jana_status_t jana_vuart_putc(char ch)
     }
 
     return JANA_ERR_TIMEOUT;
+}
+
+bool jana_vuart_try_getc(char *out_ch)
+{
+    uint8_t lsr = 0U;
+
+    if (out_ch == NULL) {
+        return false;
+    }
+
+    lsr = jana_inb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_LSR));
+    if ((lsr & JANA_UART_LSR_DR) != 0U) {
+        *out_ch = (char)jana_inb((uint16_t)(JANA_COM1_BASE + JANA_UART_REG_DATA));
+        return true;
+    }
+
+    return false;
 }
 
 jana_status_t jana_vuart_puts(const char *str)

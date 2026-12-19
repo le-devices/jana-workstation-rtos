@@ -9,6 +9,7 @@
 #define JANA_ARCH_X86_64_SMP_H
 
 #include "jana/mc_sched.h"
+#include "jana/slot_loader.h"
 
 #define JANA_SMP_STACK_SIZE      4096U
 #define JANA_SMP_DF_STACK_SIZE   4096U
@@ -27,6 +28,9 @@
 #define JANA_LAPIC_BASE_PHYS     0xFEE00000ULL
 #define JANA_LAPIC_REG_ID        0x020U
 #define JANA_LAPIC_REG_VERSION   0x030U
+#define JANA_LAPIC_REG_EOI       0x0B0U
+#define JANA_LAPIC_REG_SVR       0x0F0U
+#define JANA_LAPIC_SVR_ENABLE    0x000001FFU
 #define JANA_LAPIC_REG_ICR_LO    0x300U
 #define JANA_LAPIC_REG_ICR_HI    0x310U
 #define JANA_LAPIC_DELIV_FIXED   0x00000000U
@@ -37,6 +41,16 @@
 #define JANA_LAPIC_DEST_SHIFT    24U
 #define JANA_LAPIC_MAX_APIC_ID   255U
 #define JANA_LAPIC_MIN_IPI_VEC   0x20U
+
+#define JANA_AP_TRAMPOLINE_PHYS  0x00008000ULL
+#define JANA_AP_MAILBOX_PHYS     0x00008F00ULL
+#define JANA_AP_SIPI_VECTOR      0x08U
+#define JANA_IVSHMEM_VIRT_BASE   0xFE800000ULL
+#define JANA_IVSHMEM_MAP_PAGES   16U
+#define JANA_IVSHMEM_MIN_MAP_SZ  65536ULL
+#define JANA_LIVE_SLOT_COUNT     4U
+#define JANA_SLOT_STACK_OFFSET   0x6000ULL
+#define JANA_SLOT_STACK_TOP_OFF  0x6FF0ULL
 
 typedef struct {
     uint32_t reserved0;
@@ -87,5 +101,26 @@ jana_status_t jana_arch_map_lapic_mmio(bool nxe_enabled, uint32_t *out_lapic_ver
 jana_status_t jana_arch_map_user_selftest_pages(bool nxe_enabled,
                                                 uint64_t *out_user_rip,
                                                 uint64_t *out_user_rsp);
+void jana_smp_ap_entry64(uint32_t core_id);
+uint32_t jana_smp_boot_aps(uint32_t target_cores);
+uint32_t jana_smp_get_online_count(void);
+uint32_t jana_smp_get_ap_ticks(uint32_t core_id);
+jana_status_t jana_smp_spsc_roundtrip(uint32_t tag,
+                                      uint32_t payload,
+                                      uint32_t *out_reply_tag,
+                                      uint32_t *out_reply_payload);
+jana_status_t jana_arch_map_ivshmem_bar2(uint64_t bar2_phys,
+                                         uint64_t bar2_size,
+                                         bool nxe_enabled,
+                                         uint64_t *out_virt_base);
+jana_status_t jana_arch_slot_load_elf(uint32_t slot_id,
+                                      const uint8_t *raw_elf,
+                                      size_t raw_len,
+                                      const jana_elf64_image_t *img,
+                                      bool nxe_enabled,
+                                      uint64_t *out_pml4_phys,
+                                      uint64_t *out_entry_rip,
+                                      uint64_t *out_user_rsp);
+jana_status_t jana_arch_slot_scrub(uint32_t slot_id);
 
 #endif /* JANA_ARCH_X86_64_SMP_H */

@@ -44,4 +44,19 @@ static inline uint32_t jana_mmio_read32(uint64_t phys_addr)
     return value;
 }
 
+static inline void jana_mmio_write32(uint64_t phys_addr, uint32_t value)
+{
+    __asm__ volatile("movl %0, (%1)" : : "r"(value), "r"(phys_addr) : "memory");
+}
+
+static inline void jana_mmio_write64(uint64_t phys_addr, uint64_t value)
+{
+    __asm__ volatile("movq %0, (%1)" : : "r"(value), "r"(phys_addr) : "memory");
+}
+
+static inline void jana_mmio_write8(uint64_t phys_addr, uint8_t value)
+{
+    __asm__ volatile("movb %0, (%1)" : : "q"(value), "r"(phys_addr) : "memory");
+}
+
 #endif /* JANA_ARCH_X86_64_IO_H */

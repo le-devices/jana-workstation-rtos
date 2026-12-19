@@ -70,7 +70,7 @@ OBJS := \
 	$(OBJ_DIR)/smp.o \
 	$(OBJ_DIR)/idt.o
 
-.PHONY: all kernel test studio studio-native studio-test release-check evidence-bundle framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
+.PHONY: all kernel test studio studio-native studio-test release-check evidence-bundle qemu-live e2e-qemu framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
 
 all: kernel
 
@@ -221,6 +221,12 @@ release-check: kernel
 
 evidence-bundle: kernel
 	$(PYTHON) certification/scripts/generate_evidence_bundle.py
+
+qemu-live: kernel
+	$(PYTHON) scripts/qemu_live_runner.py
+
+e2e-qemu: kernel studio-native
+	$(PYTHON) -m unittest tests/test_qemu_e2e.py -v
 
 verify:
 	$(PYTHON) scripts/build_and_verify.py
