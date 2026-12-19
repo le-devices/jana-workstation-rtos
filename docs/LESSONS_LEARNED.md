@@ -193,3 +193,20 @@ Este documento consolida a memória técnica empírica do projeto **JANA RTOS Wo
 ### Evoluções de Engenharia Aplicadas na v3
 1. **Navegação semântica e busca global (`ide/sdd_lsp.py`):** `find_implementation`, `find_references`, `search_symbols` (funções, structs, campos, enums, macros, predicados ACSL) e Command Palette (`Ctrl+K`) integrados à UI.
 2. **Depuração Mission-Critical completa (`ide/native/jana_debug_engine.c`, `ide/debug_engine.py`, `ide/server.py`, `ide/web/`):** `Run`/`Pause`/`Continue`/`Step Over`/`Step Into`/`Step Out`, *Data Watchpoints*, timeline cronológica de execução, inspetor ao vivo de threads POSIX (`PRIO_PROTECT` + semáforos) e filas (`mq_*`/SPSC/IVSHMEM/SHM/capacidades) e streaming SSE `/api/debug/stream`.
+
+---
+
+## 10. Lições Consolidadas do Milestone 7 — Certificação DAL-A & Release Readiness (*Kaizen*)
+
+### O que deu certo (Padrões replicados no M7)
+1. **Endurecimento MC/DC com zero alterações na TCB verificada:** Expandir apenas `tests/test_tsp_sched.c` (`1806` → `1901` asserções, `0` falhas) elevou a cobertura Masking MC/DC em 8 dos 15 módulos verificados (`hm.c` `89.88%` → `92.86%`, `ivshmem_ipc.c` `92.31%` → `94.87%`, `spsc_ring.c` `92.11%` → `94.74%`, `slot_loader.c` `88.54%` → `90.62%`, `power_mgr.c` `93.10%` → `94.83%`, `posix_pthread.c` `89.89%` → `91.57%`, `space_part.c` `90.62%` → `91.67%`, `posix_ipc.c` `97.98%` → `98.79%`) sem reabrir nenhuma prova ACSL ou risco de regressão em Ring 0.
+2. **Pre-flight ACRN, manifesto público determinístico e bundle SHA-256 à prova de adulteração:** Consolidar `scripts/acrn_deploy_check.py`, `scripts/build_release_manifest.py` e `certification/scripts/generate_evidence_bundle.py --verify` dentro de `tests/test_release_readiness.py` (incluindo teste negativo de adulteração de 1 byte) transformou auditoria de *release* e fronteira `Apache-2.0` vs. `certification/` em um gate automatizado (`[6g/6]`).
+
+### O que deu errado (Anti-padrões evitados/corrigidos no M7)
+1. **Parsing ingênuo de tabelas Markdown (`split("|")`) em `check_traceability.py`:** Separar linhas por `line.strip("|").split("|")` dividia erroneamente células com pipes escapados (`\|`) ou dentro de crases (`` `PF_R|PF_X` ``) em `HLR-SYS-002`, `HLR-TSP-SPACE-002` e `HLR-SHELL-005`, reportando falsamente `50/53` HLRs. Implementar `_split_md_row()` consciente de escape e código *inline* restaurou a contagem exata de **`53/53` HLRs** (`75` LLRs, `0` erros).
+2. **`-Werror=stack-usage=1024` e *inlining* agregado em `main()` no teste de hardening (`tests/test_tsp_sched.c`):** Agrupar chamadas a fábricas que retornam `struct` por valor (`make_valid_*_cfg()`) em uma única função levou o frame para `2224` bytes; mesmo após mover variáveis para `static` e dividir em 3 helpers, o GCC `-O2` fez *inlining* das 3 subfunções em `main()` (`1904` bytes). Anotar os helpers de teste com `static __attribute__((noinline))` manteve todos os frames dentro do limite sem relaxar `-Werror=stack-usage=1024`.
+3. **Contenção de CPU do CBMC em paralelo com Frama-C WP:** Sob execução paralela, o CBMC atingiu o timeout de `360s` disputando CPU com `frama-c -wp`. Adotar `python3 scripts/build_and_verify.py --sequential` como modo oficial de certificação manteve tempos previsíveis e determinísticos (`CBMC ~178s`, `WP ~623s`).
+
+### Evoluções de Engenharia Aplicadas no M7
+1. **Fechamento formal documental (`certification/docs/08-sas-accomplishment-summary.md` e `07-mcdc-coverage-report.md`):** Consolidação do SAS DO-178C/DO-333 com métricas exatas, matriz CAST-32A/DO-330 e lista explícita de itens em aberto para HIL em hardware Intel físico.
+2. **Automação de *release* e implantação ACRN (`Makefile`, `scripts/build_and_verify.py`, `docs/ACRN_HARDWARE_BRINGUP.md`):** Adição dos alvos `make release-check`, `make evidence-bundle` e estágio `[6g/6]` garantindo reprodutibilidade integral do pacote `v1.0.0`.

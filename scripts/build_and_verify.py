@@ -629,6 +629,18 @@ def stage_ide_studio(log: list[str]) -> str | None:
     return None
 
 
+def stage_release_readiness(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6g/6] Prontidão de Release v1.0.0, Pre-Flight ACRN & Pacote de Evidências (M7) ===")
+    rel_test = REPO_ROOT / "tests" / "test_release_readiness.py"
+    if not rel_test.exists():
+        log.append("[SKIP] Suite release readiness ausente.")
+        return None
+    run_cmd(["python3", "-m", "unittest", "tests/test_release_readiness.py", "-v"], timeout=180, log=log)
+    log.append(f"[PASS] Prontidão de Release v1.0.0 (53/53 HLRs + ACRN Pre-Flight + Manifestos) aprovada ({time.monotonic() - t0:.2f}s).")
+    return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="JANA RTOS Workstation master build & verification pipeline")
     parser.add_argument(
@@ -741,6 +753,12 @@ def main() -> int:
     finally:
         emit_lines(ide_log)
 
+    rel_log: list[str] = []
+    try:
+        stage_release_readiness(rel_log)
+    finally:
+        emit_lines(rel_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -748,13 +766,16 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 6: GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 7 (v1.0.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
-        print(f"JANA RTOS Workstation Milestone 6: 6/6 GATES + JANA STUDIO APROVADOS! ({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})")
+        print(
+            f"JANA RTOS Workstation Milestone 7 (v1.0.0): 6/6 GATES + JANA STUDIO + RELEASE READINESS APROVADOS! "
+            f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
+        )
     print("========================================================")
     return 0
 

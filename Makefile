@@ -70,7 +70,7 @@ OBJS := \
 	$(OBJ_DIR)/smp.o \
 	$(OBJ_DIR)/idt.o
 
-.PHONY: all kernel test studio studio-native studio-test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
+.PHONY: all kernel test studio studio-native studio-test release-check evidence-bundle framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
 
 all: kernel
 
@@ -213,6 +213,14 @@ studio-test: studio-native
 
 studio: studio-native
 	$(PYTHON) ide/server.py
+
+release-check: kernel
+	$(PYTHON) scripts/acrn_deploy_check.py --hardware-probe
+	$(PYTHON) scripts/build_release_manifest.py
+	$(PYTHON) -m unittest tests/test_release_readiness.py -v
+
+evidence-bundle: kernel
+	$(PYTHON) certification/scripts/generate_evidence_bundle.py
 
 verify:
 	$(PYTHON) scripts/build_and_verify.py
