@@ -335,6 +335,24 @@
           </div>
         </div>
       </div>
+
+      <div class="panel mt">
+        <div class="panel-hdr">
+          <h3>Ring 3 SDK (libjana-posix.a) &amp; 1-Click Pipeline + Hardware RDTSC Timeline</h3>
+          <div class="row-actions">
+            <select id="sdk-app-select" class="input">
+              <option value="pid_controller">pid_controller (Q16.16 PID)</option>
+              <option value="ivshmem_telemetry">ivshmem_telemetry (CLOCK + RDTSC)</option>
+              <option value="mq_worker">mq_worker (Static MQ)</option>
+            </select>
+            <label>Slot: <input id="sdk-slot-id" class="input inline-num" type="number" min="0" max="3" value="0" /></label>
+            <button class="btn-sm" id="btn-sdk-build">Build &amp; Sign</button>
+            <button class="btn" id="btn-sdk-oneclick">1-Click: Build -&gt; Check -&gt; Sign -&gt; Run in QEMU</button>
+          </div>
+        </div>
+        <div id="sdk-timeline-view" class="small-list mt-sm"></div>
+        <pre id="sdk-out" class="output-box mt-sm"></pre>
+      </div>
     </section>
 
     <!-- TAB 6: Interactive Live Debugger, Execution Control, Threads, Queues & Watchpoints -->

@@ -137,12 +137,27 @@ static jana_nvme_state_t g_nvme_state;
 static jana_ivshmem_wire_t *g_ivshmem_live_wire = NULL;
 static jana_live_elf_mailbox_t *g_ivshmem_live_mailbox = NULL;
 #ifdef JANA_QEMU_LIVE_RUNTIME
+#define JANA_LIVE_TIMELINE_SLOTS 16U
+#define JANA_LIVE_TIMELINE_SHOW  8U
+
+typedef struct {
+    uint64_t tsc_delta;
+    uint64_t hb_word;
+    uint32_t slot_id;
+    uint32_t steps;
+    uint32_t yields;
+    uint32_t preempts;
+} jana_live_timeline_entry_t;
+
 static jana_slot_ctx_t g_slot_ctx[JANA_LIVE_SLOT_COUNT];
 static jana_elf64_image_t g_live_elf_img;
 static char g_live_line[JANA_SHELL_LINE_MAX];
 static uint64_t g_last_linux_hb_seen = 0ULL;
 static jana_ivshmem_msg_t g_live_ipc_in;
 static jana_ivshmem_msg_t g_live_ipc_out;
+static jana_live_timeline_entry_t g_live_timeline[JANA_LIVE_TIMELINE_SLOTS];
+static uint32_t g_live_timeline_write = 0U;
+static uint32_t g_live_timeline_count = 0U;
 #endif
 
 static void jana_wr_le16(uint8_t *buf, uint32_t off, uint16_t val)
@@ -1317,6 +1332,60 @@ static void jana_live_print_status_ext(void)
     jana_kprint("\n");
 }
 
+static void jana_live_timeline_push(uint32_t slot_id,
+                                    const jana_slot_ctx_t *ctx,
+                                    uint64_t tsc_delta)
+{
+    uint32_t idx = g_live_timeline_write;
+
+    if (idx >= JANA_LIVE_TIMELINE_SLOTS) {
+        idx = 0U;
+    }
+    g_live_timeline[idx].tsc_delta = tsc_delta;
+    g_live_timeline[idx].hb_word = ctx->last_heartbeat_word;
+    g_live_timeline[idx].slot_id = slot_id;
+    g_live_timeline[idx].steps = ctx->run_steps;
+    g_live_timeline[idx].yields = ctx->yield_count;
+    g_live_timeline[idx].preempts = ctx->preempt_count;
+
+    g_live_timeline_write = idx + 1U;
+    if (g_live_timeline_write >= JANA_LIVE_TIMELINE_SLOTS) {
+        g_live_timeline_write = 0U;
+    }
+    if (g_live_timeline_count < JANA_LIVE_TIMELINE_SLOTS) {
+        g_live_timeline_count += 1U;
+    }
+}
+
+static void jana_live_print_timeline(void)
+{
+    uint32_t to_show = g_live_timeline_count;
+    uint32_t i = 0U;
+
+    if (to_show > JANA_LIVE_TIMELINE_SHOW) {
+        to_show = JANA_LIVE_TIMELINE_SHOW;
+    }
+    for (i = 0U; i < to_show; i++) {
+        uint32_t back = to_show - i;
+        uint32_t idx = (g_live_timeline_write + JANA_LIVE_TIMELINE_SLOTS - back) % JANA_LIVE_TIMELINE_SLOTS;
+        const jana_live_timeline_entry_t *e = &g_live_timeline[idx];
+
+        jana_kprint("rt_timeline: slot=");
+        (void)jana_vuart_put_u32(e->slot_id);
+        jana_kprint(" steps=");
+        (void)jana_vuart_put_u32(e->steps);
+        jana_kprint(" yields=");
+        (void)jana_vuart_put_u32(e->yields);
+        jana_kprint(" preempts=");
+        (void)jana_vuart_put_u32(e->preempts);
+        jana_kprint(" tsc_delta=");
+        (void)jana_vuart_put_u32((uint32_t)(e->tsc_delta & 0xFFFFFFFFULL));
+        jana_kprint(" hb=");
+        jana_live_print_hex64(e->hb_word);
+        jana_kprint("\n");
+    }
+}
+
 static void jana_live_echo_pack_ack(const jana_ivshmem_msg_t *in_msg, jana_ivshmem_msg_t *out_msg)
 {
     uint8_t raw[JANA_IVSHMEM_IPC_MAX_BYTES];
@@ -1455,6 +1524,9 @@ static void jana_live_handle_command(const char *line, size_t line_len)
         (g_shell_parsed.cmd_id == JANA_SHELL_CMD_CORES)) {
         jana_live_print_status_ext();
     }
+    if (g_shell_parsed.cmd_id == JANA_SHELL_CMD_TRACE) {
+        jana_live_print_timeline();
+    }
 }
 
 static void jana_live_runtime_loop(void)
@@ -1498,9 +1570,21 @@ static void jana_live_runtime_loop(void)
                 g_slot_ctx[s].active &&
                 !g_slot_ctx[s].exited &&
                 !g_slot_ctx[s].faulted) {
+                struct timespec now = { .tv_sec = 0, .tv_nsec = 0 };
+                uint64_t mono_ns = 0ULL;
+                uint64_t t0 = 0ULL;
+                uint64_t t1 = 0ULL;
+
+                if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+                    mono_ns = ((uint64_t)now.tv_sec * 1000000000ULL) + (uint64_t)now.tv_nsec;
+                }
+                jana_idt_set_mono_ns(mono_ns);
                 jana_idt_set_active_partition(s);
                 jana_idt_set_slot_ctx(&g_slot_ctx[s], JANA_SLOT_RUN_QUANTUM_TICKS);
+                t0 = jana_cpu_rdtsc();
                 jana_arch_run_slot_quantum(&g_slot_ctx[s]);
+                t1 = jana_cpu_rdtsc();
+                jana_live_timeline_push(s, &g_slot_ctx[s], (t1 >= t0) ? (t1 - t0) : 0ULL);
                 (void)jana_posix_system_clock_tick();
             }
         }

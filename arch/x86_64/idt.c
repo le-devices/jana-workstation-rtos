@@ -45,6 +45,7 @@ static volatile bool g_idt_ring3_ping_ok = false;
 static volatile bool g_idt_ring3_done_ok = false;
 static jana_slot_ctx_t *g_idt_slot_ctx = NULL;
 static volatile uint32_t g_idt_slot_quantum = 0U;
+static volatile uint64_t g_idt_mono_ns = 0ULL;
 
 static void jana_idt_save_slot_frame(jana_slot_ctx_t *ctx, const jana_isr_frame_t *frame)
 {
@@ -155,6 +156,11 @@ void jana_idt_set_slot_ctx(jana_slot_ctx_t *ctx, uint32_t quantum_ticks)
 {
     g_idt_slot_ctx = ctx;
     g_idt_slot_quantum = (quantum_ticks > 0U) ? quantum_ticks : 1U;
+}
+
+void jana_idt_set_mono_ns(uint64_t mono_ns)
+{
+    g_idt_mono_ns = mono_ns;
 }
 
 void jana_idt_set_active_partition(uint32_t partition_id)
@@ -270,6 +276,18 @@ void jana_idt_dispatch(jana_isr_frame_t *frame)
                     g_idt_slot_ctx->exit_code = (uint32_t)(frame->rdi & JANA_IDT_MASK_32);
                     jana_idt_save_slot_frame(g_idt_slot_ctx, frame);
                     jana_idt_resume_kernel(frame);
+                    return;
+                }
+                if (frame->rax == JANA_RING3_SYSCALL_CLOCK_NS) {
+                    frame->rax = g_idt_mono_ns;
+                    return;
+                }
+                if (frame->rax == JANA_RING3_SYSCALL_SLOT_ID) {
+                    frame->rax = (uint64_t)g_idt_active_part;
+                    return;
+                }
+                if (frame->rax == JANA_RING3_SYSCALL_RDTSC_SNAP) {
+                    frame->rax = jana_cpu_rdtsc();
                     return;
                 }
             }

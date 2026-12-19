@@ -27,9 +27,12 @@
 
 #define JANA_RING3_SYSCALL_PING      1ULL
 #define JANA_RING3_SYSCALL_DONE      2ULL
-#define JANA_RING3_SYSCALL_HEARTBEAT 3ULL
-#define JANA_RING3_SYSCALL_YIELD     4ULL
-#define JANA_RING3_SYSCALL_EXIT      5ULL
+#define JANA_RING3_SYSCALL_HEARTBEAT  3ULL
+#define JANA_RING3_SYSCALL_YIELD      4ULL
+#define JANA_RING3_SYSCALL_EXIT       5ULL
+#define JANA_RING3_SYSCALL_CLOCK_NS   6ULL
+#define JANA_RING3_SYSCALL_SLOT_ID    7ULL
+#define JANA_RING3_SYSCALL_RDTSC_SNAP 8ULL
 #define JANA_RING3_ARG_MAGIC         0x4A414E41ULL
 #define JANA_RING3_PING_MAGIC        0x52334F4BULL
 #define JANA_SLOT_RUN_QUANTUM_TICKS  3U
@@ -111,6 +114,7 @@ bool jana_idt_ud_selftest_caught(void);
 void jana_idt_arm_ring3_selftest(bool enable);
 bool jana_idt_ring3_selftest_passed(void);
 void jana_idt_set_slot_ctx(jana_slot_ctx_t *ctx, uint32_t quantum_ticks);
+void jana_idt_set_mono_ns(uint64_t mono_ns);
 uint32_t jana_idt_get_irq0_count(void);
 uint32_t jana_idt_get_last_action(void);
 void jana_idt_dispatch(jana_isr_frame_t *frame);

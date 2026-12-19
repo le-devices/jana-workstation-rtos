@@ -482,16 +482,48 @@ def _write_elf_mailbox(shm_path: str, slot_id: int, elf_bytes: bytes, integrity_
         fp.flush()
 
 
-def deploy_elf_to_live_qemu(slot_id: int = 0, app_name: str = "live_app", run_seconds: float = 0.25) -> dict[str, Any]:
+def parse_live_timeline(text: str) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for m in re.finditer(
+        r"rt_timeline:\s+slot=(\d+)\s+steps=(\d+)\s+yields=(\d+)\s+"
+        r"preempts=(\d+)\s+tsc_delta=(\d+)\s+hb=(0x[0-9a-fA-F]+)",
+        text,
+    ):
+        entries.append(
+            {
+                "slot_id": int(m.group(1)),
+                "steps": int(m.group(2)),
+                "yields": int(m.group(3)),
+                "preempts": int(m.group(4)),
+                "tsc_delta": int(m.group(5)),
+                "hb_word": m.group(6),
+            }
+        )
+    return entries
+
+
+def get_live_timeline(timeout_s: float = 5.0) -> dict[str, Any]:
+    res = send_vuart_command("trace", timeout_s=timeout_s)
+    return {
+        "ok": True,
+        "entries": parse_live_timeline(res["output"]),
+        "raw": res["output"],
+    }
+
+
+def deploy_elf_to_live_qemu(
+    slot_id: int = 0,
+    app_name: str = "live_app",
+    run_seconds: float = 0.25,
+    prebuilt_sig_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Upload real compiled ELF64 via IVSHMEM mailbox, enforce OPERATIONAL gate, run in Ring 3 PML4, scrub."""
     with _LOCK:
         if not _is_running_unlocked() or not _STATE.get("shm_path"):
             raise RuntimeError("QEMU live is not running")
         shm_path = str(_STATE["shm_path"])
 
-    with tempfile.TemporaryDirectory(prefix="jana_live_elf_") as tmpdir:
-        tmp = pathlib.Path(tmpdir)
-        sig_meta = deploy_flow.build_and_sign_slot_elf64(slot_id=slot_id, out_dir=tmp, app_name=app_name)
+    def _run_with_sig(sig_meta: dict[str, Any]) -> dict[str, Any]:
         elf_bytes = pathlib.Path(sig_meta["elf_path"]).read_bytes()
         tag_u64 = int(sig_meta["integrity_tag_u64"])
         _write_elf_mailbox(shm_path, slot_id=slot_id, elf_bytes=elf_bytes, integrity_tag_u64=tag_u64)
@@ -502,6 +534,7 @@ def deploy_elf_to_live_qemu(slot_id: int = 0, app_name: str = "live_app", run_se
         start = send_vuart_command(f"app start {slot_id}")
         time.sleep(max(0.1, float(run_seconds)))
         status_live = send_vuart_command("status")
+        tl_res = get_live_timeline()
         stop = send_vuart_command(f"app stop {slot_id}")
         uninst = send_vuart_command(f"app uninstall {slot_id}")
         mode_op = send_vuart_command("mode op")
@@ -522,17 +555,27 @@ def deploy_elf_to_live_qemu(slot_id: int = 0, app_name: str = "live_app", run_se
             "slot_id": slot_id,
             "signed_image": sig_meta,
             "live_metrics": m,
+            "timeline": tl_res["entries"],
             "steps": {
                 "op_deny": op_deny["output"],
                 "mode_maint": mode_maint["output"],
                 "install": inst["output"],
                 "start": start["output"],
                 "status_live": status_live["output"],
+                "trace_timeline": tl_res["raw"],
                 "stop": stop["output"],
                 "uninstall": uninst["output"],
                 "mode_op": mode_op["output"],
             },
         }
+
+    if prebuilt_sig_meta is not None:
+        return _run_with_sig(prebuilt_sig_meta)
+
+    with tempfile.TemporaryDirectory(prefix="jana_live_elf_") as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+        sig_meta = deploy_flow.build_and_sign_slot_elf64(slot_id=slot_id, out_dir=tmp, app_name=app_name)
+        return _run_with_sig(sig_meta)
 
 
 def _rsp_packet(payload: str) -> bytes:

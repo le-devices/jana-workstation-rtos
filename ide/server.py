@@ -23,7 +23,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from ide import IDE_ROOT  # noqa: E402
-from ide import acrn_assistant, codegen, debug_engine, deploy_flow, qemu_live, sdd_lsp, tsp_tools, verification_panel  # noqa: E402
+from ide import acrn_assistant, codegen, debug_engine, deploy_flow, qemu_live, sdk_builder, sdd_lsp, tsp_tools, verification_panel  # noqa: E402
 
 WEB_DIR = IDE_ROOT / "web"
 
@@ -104,6 +104,10 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(tsp_tools.get_debug_tools_status())
             elif route == "/api/qemu/live/status":
                 self._send_json(qemu_live.get_qemu_live_status())
+            elif route == "/api/qemu/live/timeline":
+                self._send_json(qemu_live.get_live_timeline())
+            elif route == "/api/sdk/examples":
+                self._send_json(sdk_builder.list_sdk_examples())
             elif route == "/api/debug/state":
                 backend = (qs.get("backend") or ["native-rtos"])[0]
                 mem_target = (qs.get("mem_target") or ["g_telemetry_samples"])[0]
@@ -405,6 +409,23 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                 )
             elif route == "/api/qemu/live/gdb-probe":
                 self._send_json(qemu_live.probe_gdb_stub())
+            elif route == "/api/sdk/build":
+                self._send_json(
+                    sdk_builder.build_sdk_app(
+                        app_name=str(body.get("app", "pid_controller")),
+                        slot_id=int(body.get("slot_id", 0)),
+                        run_static_check=bool(body.get("run_static_check", True)),
+                    )
+                )
+            elif route == "/api/sdk/one-click":
+                self._send_json(
+                    sdk_builder.run_one_click_pipeline(
+                        app_name=str(body.get("app", "pid_controller")),
+                        slot_id=int(body.get("slot_id", 0)),
+                        run_seconds=float(body.get("run_seconds", 0.3)),
+                        keep_qemu_running=bool(body.get("keep_qemu_running", True)),
+                    )
+                )
             else:
                 self._send_json({"error": f"Unknown POST endpoint: {route}"}, status=404)
         except Exception as exc:

@@ -1207,6 +1207,39 @@ document.getElementById("btn-ql-gdb").onclick = async () => {
   document.getElementById("ql-out").textContent = JSON.stringify(res, null, 2);
 };
 
+/* ---------- M9: Ring 3 SDK (libjana-posix) & 1-Click Pipeline ---------- */
+function renderSdkTimeline(entries) {
+  const box = document.getElementById("sdk-timeline-view");
+  if (!box) return;
+  if (!entries || !entries.length) {
+    box.innerHTML = `<div class="diag-item">No RDTSC timeline samples captured yet.</div>`;
+    return;
+  }
+  box.innerHTML = entries
+    .map(
+      (e) =>
+        `<div class="diag-item">slot=${e.slot_id} | steps=${e.steps} | yields=${e.yields} | preempts=${e.preempts} | tsc_delta=${e.tsc_delta} cycles | hb=${e.hb_word}</div>`
+    )
+    .join("");
+}
+
+document.getElementById("btn-sdk-build").onclick = async () => {
+  const app = document.getElementById("sdk-app-select").value;
+  const slotId = Number(document.getElementById("sdk-slot-id").value);
+  document.getElementById("sdk-out").textContent = `Building & signing ${app} (libjana-posix.a) for slot ${slotId}...`;
+  const res = await apiPost("/api/sdk/build", { app, slot_id: slotId });
+  document.getElementById("sdk-out").textContent = JSON.stringify(res, null, 2);
+};
+
+document.getElementById("btn-sdk-oneclick").onclick = async () => {
+  const app = document.getElementById("sdk-app-select").value;
+  const slotId = Number(document.getElementById("sdk-slot-id").value);
+  document.getElementById("sdk-out").textContent = `Running 1-click pipeline for ${app} on slot ${slotId} (Build -> Check -> Sign -> Live QEMU -> RDTSC)...`;
+  const res = await apiPost("/api/sdk/one-click", { app, slot_id: slotId, keep_qemu_running: true });
+  renderSdkTimeline(res.timeline || []);
+  document.getElementById("sdk-out").textContent = JSON.stringify(res, null, 2);
+};
+
 /* ---------- TAB 6: LIVE DEBUGGER v3 (EXEC CONTROL, THREADS, QUEUES, WATCHPOINTS, SSE) ---------- */
 
 function formatMemoryDump(memObj) {

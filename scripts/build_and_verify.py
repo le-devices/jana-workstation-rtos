@@ -660,6 +660,21 @@ def stage_qemu_e2e(log: list[str]) -> str | None:
     return None
 
 
+def stage_sdk_pipeline(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6i/6] Ring 3 SDK (libjana-posix.a) + 1-Click Pipeline + RDTSC Timeline (M9) ===")
+    sdk_test = REPO_ROOT / "tests" / "test_sdk_pipeline.py"
+    if not sdk_test.exists():
+        log.append("[SKIP] Suite SDK pipeline ausente.")
+        return None
+    if not (shutil.which("qemu-system-x86_64") and shutil.which("grub-mkrescue")):
+        log.append("[SKIP] qemu-system-x86_64/grub-mkrescue ausentes.")
+        return "sdk-pipeline"
+    run_cmd(["python3", "-m", "unittest", "tests/test_sdk_pipeline.py", "-v"], timeout=240, log=log)
+    log.append(f"[PASS] SDK libjana-posix.a + 3 apps + 1-Click Pipeline + RDTSC Timeline aprovado ({time.monotonic() - t0:.2f}s).")
+    return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="JANA RTOS Workstation master build & verification pipeline")
     parser.add_argument(
@@ -786,6 +801,14 @@ def main() -> int:
     finally:
         emit_lines(e2e_log)
 
+    sdk_log: list[str] = []
+    try:
+        sk_sdk = stage_sdk_pipeline(sdk_log)
+        if sk_sdk:
+            skipped.append(sk_sdk)
+    finally:
+        emit_lines(sdk_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -793,14 +816,14 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 8 (v1.1.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 9 (v1.2.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
         print(
-            f"JANA RTOS Workstation Milestone 8 (v1.1.0): 6/6 GATES + JANA STUDIO + RELEASE + QEMU E2E APROVADOS! "
+            f"JANA RTOS Workstation Milestone 9 (v1.2.0): 6/6 GATES + STUDIO + RELEASE + QEMU E2E + SDK APROVADOS! "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
     print("========================================================")

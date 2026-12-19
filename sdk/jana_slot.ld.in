@@ -1,0 +1,33 @@
+/*
+ * JANA RTOS Workstation — Template Linker Script ELF64 W^X para Slots Estáticos Ring 3 (M9 SDK)
+ * SPDX-License-Identifier: Apache-2.0
+ */
+ENTRY(_start)
+
+PHDRS
+{
+    text PT_LOAD FLAGS(5); /* PF_R | PF_X */
+    data PT_LOAD FLAGS(6); /* PF_R | PF_W */
+}
+
+SECTIONS
+{
+    . = __JANA_TEXT_VADDR__;
+    .text : {
+        *(.text*)
+        *(.rodata*)
+    } :text
+
+    . = __JANA_DATA_VADDR__;
+    .data : {
+        *(.data*)
+        *(.bss*)
+        *(COMMON)
+    } :data
+
+    /DISCARD/ : {
+        *(.comment*)
+        *(.note*)
+        *(.eh_frame*)
+    }
+}

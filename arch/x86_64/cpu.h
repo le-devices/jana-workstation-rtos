@@ -88,6 +88,14 @@ static inline uint64_t jana_cpu_rdmsr(uint32_t msr)
     return ((uint64_t)hi << JANA_MSR_SHIFT_HI) | (uint64_t)lo;
 }
 
+static inline uint64_t jana_cpu_rdtsc(void)
+{
+    uint32_t lo = 0U;
+    uint32_t hi = 0U;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << JANA_MSR_SHIFT_HI) | (uint64_t)lo;
+}
+
 static inline void jana_cpu_wrmsr(uint32_t msr, uint64_t val)
 {
     uint32_t lo = (uint32_t)(val & JANA_MSR_MASK_LO);

@@ -228,3 +228,20 @@ Este documento consolida a memória técnica empírica do projeto **JANA RTOS Wo
 ### Evoluções de Engenharia Aplicadas no M8
 1. **Runtime contínuo QEMU + painel na UI do Studio (`make qemu-live`, `make e2e-qemu`, aba Shell & Deploy):** Comunicação ao vivo RTOS ↔ Linux/Studio via vUART TCP e BAR2 IVSHMEM real + deploy ELF64 Ring 3 + GDB stub.
 2. **Pipeline mestre expandido (`[6d/6]` com `-smp 2` e `[6h/6]` `tests/test_qemu_e2e.py`):** Validação contínua de boot SMP multicore e execução real ponta a ponta no QEMU.
+
+---
+
+## 12. Lições Consolidadas do Milestone 9 — SDK `libjana-posix.a`, Apps Ring 3 & Timeline `RDTSC` (*Kaizen*)
+
+### O que deu certo (Padrões replicados no M9)
+1. **Biblioteca `libjana-posix.a` estritamente inteira (`Q16.16` PID, `mq` estática, `crt0`):** Manter o SDK 100% *freestanding* (`-mgeneral-regs-only -mno-sse -Wstack-usage=1024 -Werror`), com syscalls `int $0x80` clobberando `rax` via `"+a"`, gerou binários ELF64 W^X enxutos (`<< 16 KiB`), com `0` símbolos indefinidos e `0` instruções SIMD/FPU, executando diretamente nas PML4 disjuntas do `qemu-live`.
+2. **Timeline real `RDTSC` sem *heap* no loop do kernel (`kernel/kmain.c`):** Medir `t0`/`t1` via `jana_cpu_rdtsc()` ao redor de `jana_arch_run_slot_quantum` em um anel estático de 16 slots exposto no comando `trace` forneceu telemetria real de ciclos por *quantum* diretamente na UI do JANA Studio sem tocar em nenhum dos 15 módulos C verificados.
+3. **Reuso de `deploy_elf_to_live_qemu` com `prebuilt_sig_meta`:** Conectar `scripts/jana_app_build.py` → `ide/sdk_builder.py` → `ide/qemu_live.py` entregou o fluxo 1-clique completo (**Build → Static Check → Sign → Live QEMU → RDTSC Timeline → Scrub**) com mínima duplicação de código.
+
+### O que deu errado (Anti-padrões evitados/corrigidos no M9)
+1. **Contenção de `frama-c -wp` em `shell/jana_shell.c` sob timeout de `300s`:** No M8, `shell/jana_shell.c` (mesmo sem nenhuma modificação) bateu `300s` em `pool.map` quando rodou lado a lado com `posix/posix_ipc.c`; na reexecução com cache WP aquecido passou integralmente (`22404/22404`, `665.96s`).
+2. **Framing TCP no probe GDB RSP (`ide/qemu_live.py`):** O stub GDB do QEMU envia ACK `+` em segmento TCP separado do pacote `$...#cc`; ler até `#cc` (`_rsp_recv_packet`) e enviar `$c#63` antes de fechar o socket eliminou falhas intermitentes e travamento da vCPU após inspeção.
+
+### Evoluções de Engenharia Aplicadas no M9
+1. **SDK completo + 3 exemplos reais executados no alvo QEMU (`sdk/`, `scripts/jana_app_build.py`, `tests/test_sdk_pipeline.py`):** `pid_controller`, `ivshmem_telemetry` e `mq_worker` validados ponta a ponta com assinaturas de heartbeat distintas (`PID`/`TEL`/`MQW`), `0` falhas e timeline `RDTSC > 0`.
+2. **Pipeline mestre expandido (`[6i/6]` `tests/test_sdk_pipeline.py`) e UI 1-clique no JANA Studio:** Alvos `make sdk-build` / `make sdk-test` e endpoints `/api/sdk/{examples,build,one-click}` + `/api/qemu/live/timeline`.
