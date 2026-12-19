@@ -19,7 +19,7 @@ from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_OUT = REPO_ROOT / "build" / "release" / "jana-workstation-rtos-v1.0.0-manifest.json"
-EXCLUDED_DIRS = {".git", "build", "tools", "certification", "__pycache__", "states"}
+EXCLUDED_DIRS = {".git", ".frama-c", "build", "tools", "certification", "__pycache__", "states"}
 SPDX_EXTS = {".c", ".h", ".S", ".ld", ".py", ".js", ".css", ".html", ".sh", ".md"}
 SPDX_EXEMPT_NAMES = {"LICENSE", "NOTICE", "Makefile", "Dockerfile", ".gitignore", ".clang-tidy", ".gitattributes"}
 LEGACY_BRAND = "AE" + "GIS"
