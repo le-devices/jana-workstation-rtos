@@ -245,3 +245,18 @@ Este documento consolida a memória técnica empírica do projeto **JANA RTOS Wo
 ### Evoluções de Engenharia Aplicadas no M9
 1. **SDK completo + 3 exemplos reais executados no alvo QEMU (`sdk/`, `scripts/jana_app_build.py`, `tests/test_sdk_pipeline.py`):** `pid_controller`, `ivshmem_telemetry` e `mq_worker` validados ponta a ponta com assinaturas de heartbeat distintas (`PID`/`TEL`/`MQW`), `0` falhas e timeline `RDTSC > 0`.
 2. **Pipeline mestre expandido (`[6i/6]` `tests/test_sdk_pipeline.py`) e UI 1-clique no JANA Studio:** Alvos `make sdk-build` / `make sdk-test` e endpoints `/api/sdk/{examples,build,one-click}` + `/api/qemu/live/timeline`.
+
+---
+
+## 13. Lições Consolidadas do Milestone 10 — Isolamento Multi-Slot `#PF`, App Customizado & GDB Live Attach (*Kaizen*)
+
+### O que deu certo (Padrões replicados no M10)
+1. **Reset e telemetria live do Health Monitor fora dos 15 módulos verificados (`kernel/kmain.c`):** Re-inicializar `g_hm_state` com `4` partições (`STOP_PART` em `#DE/#UD/#GP/#PF`, `SAFE_MODE` em `#DF`) em `jana_live_runtime_loop()` e quando todos os slots voltam a `JANA_SLOT_EMPTY`, sincronizando `hm_part_states`, `hm_part_faults` e o último registro via `jana_hm_trace_read` (`static`), expôs contenção real de hardware (`p1:s2/f1`, `trace` `f=4`, `last_p=1`) e linhas `slot_live:` sem tocar na TCB verificada.
+2. **Upload sequencial no mailbox único IVSHMEM (`ide/sdk_builder.py`):** Carregar e executar `app install 0` antes de gravar o Slot 1 no `g_ivshmem_live_mailbox` compartilhado permitiu executar `pid_controller` (Slot 0) e cada sonda `#PF` (Slot 1) simultaneamente em PML4s disjuntas.
+3. **Decodificação direta do pacote `g` RSP do QEMU com retomada imediata (`ide/qemu_live.py`):** Decodificar registradores x86_64 (`rax..r15`, `rip` LE64 + `eflags`/`cs`/`ss` LE32) e enviar `+$c#63` antes de fechar o socket manteve o QEMU ativo e integrou resolução simbólica de `RIP` via `debug_engine.resolve_rip_symbol` mesmo sem `gdb` conectado continuamente.
+
+### O que deu errado (Anti-padrões evitados/corrigidos no M10)
+1. **Segmento `:data` vazio colapsado em `VirtAddr = 0x0` pelo GNU `ld` nas sondas `#PF`:** Sondas Ring 3 sem variáveis estáticas (`.data`/`.bss`) levaram o `ld` a emitir o `PT_LOAD` `RW` em `0x0` com `MemSiz = 0`, falhando corretamente a checagem W^X do Slot 1 em `jana_shell_bridge --sign-elf`. Ancorar `static volatile uint32_t g_probe_armed = 1U;` em `sibling_invasion.c` e `wx_write_violation.c` populou o segmento `:data` em `__JANA_DATA_VADDR__` sem afrouxar o loader.
+
+### Evoluções de Engenharia Aplicadas no M10
+1. **Provas ao vivo de contenção `#PF` (invasão de irmã & violação W^X) + App customizado do editor + Attach GDB Live:** `sdk/fault_probes/{sibling_invasion.c,wx_write_violation.c}`, endpoints `/api/sdk/isolation-proof`, `/api/sdk/custom-run` e `/api/debug/attach-qemu-live`, controles na UI do JANA Studio (Abas 5 e 6), alvo `make isolation-test` e estágio `[6j/6]` (`tests/test_multislot_isolation_and_gdb.py`).

@@ -14,6 +14,7 @@ import json
 import mimetypes
 import pathlib
 import queue
+import shutil
 import sys
 import urllib.parse
 from typing import Any
@@ -425,6 +426,60 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                         run_seconds=float(body.get("run_seconds", 0.3)),
                         keep_qemu_running=bool(body.get("keep_qemu_running", True)),
                     )
+                )
+            elif route == "/api/sdk/isolation-proof":
+                self._send_json(
+                    sdk_builder.run_multi_slot_isolation_proof(
+                        probe=str(body.get("probe", "sibling_invasion")),
+                        keep_qemu_running=bool(body.get("keep_qemu_running", False)),
+                    )
+                )
+            elif route == "/api/sdk/custom-run":
+                self._send_json(
+                    sdk_builder.run_custom_app_in_qemu(
+                        app_name=str(body.get("app_name", "custom_app")),
+                        source_code=str(body.get("source_code", "")),
+                        slot_id=int(body.get("slot_id", 0)),
+                        run_seconds=float(body.get("run_seconds", 0.25)),
+                        keep_qemu_running=bool(body.get("keep_qemu_running", False)),
+                    )
+                )
+            elif route == "/api/debug/attach-qemu-live":
+                st = qemu_live.get_qemu_live_status()
+                if not st.get("running"):
+                    if bool(body.get("auto_start", False)):
+                        st = qemu_live.start_qemu_live(smp=2, force_rebuild=False)
+                    else:
+                        self._send_json(
+                            {
+                                "ok": False,
+                                "gdb_available": shutil.which("gdb") is not None,
+                                "gdb_remote": None,
+                                "error": "QEMU live is not running",
+                            },
+                            status=400,
+                        )
+                        return
+                regs_res = qemu_live.read_gdb_live_registers(timeout_s=float(body.get("timeout_s", 5.0)))
+                elf_p = pathlib.Path(str(body.get("elf_path") or qemu_live.LIVE_ELF))
+                if not elf_p.is_absolute():
+                    elf_p = sdd_lsp.resolve_repo_path(str(elf_p))
+                rip_sym = debug_engine.resolve_rip_symbol(rip_val=regs_res["rip"], elf_path=elf_p if elf_p.exists() else None)
+                self._send_json(
+                    {
+                        "ok": bool(regs_res["ok"]),
+                        "gdb_available": shutil.which("gdb") is not None,
+                        "gdb_remote": regs_res["gdb_remote"],
+                        "rip": regs_res["rip"],
+                        "rsp": regs_res["rsp"],
+                        "eflags": regs_res["eflags"],
+                        "cs": regs_res["cs"],
+                        "ss": regs_res["ss"],
+                        "rip_symbol": rip_sym,
+                        "registers": regs_res["registers"],
+                        "registers_map": regs_res["registers_map"],
+                        "qSupported_reply": regs_res["qSupported_reply"],
+                    }
                 )
             else:
                 self._send_json({"error": f"Unknown POST endpoint: {route}"}, status=404)

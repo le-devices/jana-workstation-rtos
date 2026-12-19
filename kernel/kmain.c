@@ -1279,9 +1279,31 @@ static void jana_live_print_hex64(uint64_t val)
     jana_kprint(buf);
 }
 
+static void jana_live_reset_hm(void)
+{
+    uint32_t p = 0U;
+    uint32_t f = 0U;
+
+    g_hm_cfg.num_partitions = JANA_LIVE_SLOT_COUNT;
+    for (p = 0U; p < JANA_LIVE_SLOT_COUNT; p++) {
+        for (f = 0U; f < JANA_HM_MAX_FAULT_CLASSES; f++) {
+            g_hm_cfg.policies[p].actions[f] = JANA_HM_ACT_IGNORE;
+        }
+        g_hm_cfg.policies[p].actions[JANA_HM_FAULT_DE] = JANA_HM_ACT_STOP_PART;
+        g_hm_cfg.policies[p].actions[JANA_HM_FAULT_UD] = JANA_HM_ACT_STOP_PART;
+        g_hm_cfg.policies[p].actions[JANA_HM_FAULT_GP] = JANA_HM_ACT_STOP_PART;
+        g_hm_cfg.policies[p].actions[JANA_HM_FAULT_PF] = JANA_HM_ACT_STOP_PART;
+        g_hm_cfg.policies[p].actions[JANA_HM_FAULT_DF] = JANA_HM_ACT_SAFE_MODE;
+    }
+    (void)jana_hm_init(&g_hm_state, &g_hm_cfg);
+    (void)jana_idt_init(&g_hm_state, 0U);
+}
+
 static void jana_live_refresh_telemetry(void)
 {
+    static jana_hm_trace_entry_t tr_last;
     uint32_t s = 0U;
+    uint32_t tr_cnt = 0U;
     struct timespec now = { .tv_sec = 0, .tv_nsec = 0 };
 
     if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
@@ -1289,9 +1311,31 @@ static void jana_live_refresh_telemetry(void)
         g_shell_telem.mono_nsec = now.tv_nsec;
     }
     g_shell_telem.num_cores = jana_smp_get_online_count();
+    g_shell_telem.num_partitions = JANA_LIVE_SLOT_COUNT;
     g_shell_telem.op_mode = g_slot_table.op_mode;
+    g_shell_telem.hm_safe_mode = g_hm_state.safe_mode;
     for (s = 0U; s < JANA_LIVE_SLOT_COUNT; s++) {
         g_shell_telem.slot_states[s] = g_slot_table.slots[s].state;
+        g_shell_telem.hm_part_states[s] = g_hm_state.parts[s].state;
+        g_shell_telem.hm_part_faults[s] = g_hm_state.parts[s].fault_count;
+    }
+    g_shell_telem.trace_total = g_hm_state.trace.total_events;
+    tr_cnt = g_hm_state.trace.count;
+    if (tr_cnt > JANA_TRACE_SLOTS) {
+        tr_cnt = JANA_TRACE_SLOTS;
+    }
+    g_shell_telem.trace_count = tr_cnt;
+    if ((tr_cnt > 0U) &&
+        (jana_hm_trace_read(&g_hm_state.trace, tr_cnt - 1U, &tr_last) == JANA_OK)) {
+        g_shell_telem.trace_last_part = tr_last.partition_id;
+        g_shell_telem.trace_last_fault = tr_last.fault_class;
+        g_shell_telem.trace_last_action = tr_last.action;
+        g_shell_telem.trace_last_tick = tr_last.tick;
+    } else {
+        g_shell_telem.trace_last_part = 0U;
+        g_shell_telem.trace_last_fault = 0U;
+        g_shell_telem.trace_last_action = 0U;
+        g_shell_telem.trace_last_tick = 0ULL;
     }
     for (s = 0U; s < g_mc_sched.num_cores; s++) {
         g_shell_telem.core_major_frames[s] = g_mc_sched.core_states[s].major_frame_count;
@@ -1313,6 +1357,8 @@ static void jana_live_refresh_telemetry(void)
 
 static void jana_live_print_status_ext(void)
 {
+    uint32_t s = 0U;
+
     jana_kprint("live: smp_online=");
     (void)jana_vuart_put_u32(jana_smp_get_online_count());
     jana_kprint(" ap1_ticks=");
@@ -1330,6 +1376,32 @@ static void jana_live_print_status_ext(void)
     jana_kprint(" slot0_hb=");
     jana_live_print_hex64(g_slot_ctx[0].last_heartbeat_word);
     jana_kprint("\n");
+
+    for (s = 0U; s < JANA_LIVE_SLOT_COUNT; s++) {
+        if ((g_slot_table.slots[s].state != JANA_SLOT_EMPTY) ||
+            g_slot_ctx[s].faulted ||
+            (g_slot_ctx[s].run_steps > 0U)) {
+            jana_kprint("slot_live: id=");
+            (void)jana_vuart_put_u32(s);
+            jana_kprint(" state=");
+            (void)jana_vuart_put_u32(g_slot_table.slots[s].state);
+            jana_kprint(" steps=");
+            (void)jana_vuart_put_u32(g_slot_ctx[s].run_steps);
+            jana_kprint(" yields=");
+            (void)jana_vuart_put_u32(g_slot_ctx[s].yield_count);
+            jana_kprint(" preempts=");
+            (void)jana_vuart_put_u32(g_slot_ctx[s].preempt_count);
+            jana_kprint(" faults=");
+            (void)jana_vuart_put_u32(g_slot_ctx[s].fault_count);
+            jana_kprint(" faulted=");
+            (void)jana_vuart_put_u32(g_slot_ctx[s].faulted ? 1U : 0U);
+            jana_kprint(" exited=");
+            (void)jana_vuart_put_u32(g_slot_ctx[s].exited ? 1U : 0U);
+            jana_kprint(" hb=");
+            jana_live_print_hex64(g_slot_ctx[s].last_heartbeat_word);
+            jana_kprint("\n");
+        }
+    }
 }
 
 static void jana_live_timeline_push(uint32_t slot_id,
@@ -1514,8 +1586,19 @@ static void jana_live_handle_command(const char *line, size_t line_len)
 
     if (is_uninstall && (slot_id < JANA_LIVE_SLOT_COUNT) &&
         (g_slot_table.slots[slot_id].state == JANA_SLOT_EMPTY)) {
+        uint32_t k = 0U;
+        bool all_empty = true;
         (void)jana_arch_slot_scrub(slot_id);
         jana_live_zero_slot_ctx(&g_slot_ctx[slot_id]);
+        for (k = 0U; k < JANA_LIVE_SLOT_COUNT; k++) {
+            if (g_slot_table.slots[k].state != JANA_SLOT_EMPTY) {
+                all_empty = false;
+                break;
+            }
+        }
+        if (all_empty) {
+            jana_live_reset_hm();
+        }
         jana_kprint("live: slot_hw_scrubbed=OK\n");
     }
 
@@ -1538,6 +1621,7 @@ static void jana_live_runtime_loop(void)
     for (s = 0U; s < JANA_LIVE_SLOT_COUNT; s++) {
         jana_live_zero_slot_ctx(&g_slot_ctx[s]);
     }
+    jana_live_reset_hm();
     jana_pic_pit_setup_irq0_1khz();
     jana_kprint("[JANA-LIVE] READY\njana> ");
 

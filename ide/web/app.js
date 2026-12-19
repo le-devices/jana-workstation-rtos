@@ -1240,6 +1240,27 @@ document.getElementById("btn-sdk-oneclick").onclick = async () => {
   document.getElementById("sdk-out").textContent = JSON.stringify(res, null, 2);
 };
 
+document.getElementById("btn-sdk-isolation").onclick = async () => {
+  const probe = document.getElementById("sdk-probe-select").value;
+  document.getElementById("sdk-out").textContent = `Running live multi-slot #PF isolation proof (Slot 0 pid_controller + Slot 1 ${probe})...`;
+  const res = await apiPost("/api/sdk/isolation-proof", { probe, keep_qemu_running: true });
+  document.getElementById("sdk-out").textContent = JSON.stringify(res, null, 2);
+};
+
+document.getElementById("btn-sdk-custom-run").onclick = async () => {
+  const slotId = Number(document.getElementById("sdk-slot-id").value);
+  const src = document.getElementById("code-editor").value || "";
+  document.getElementById("sdk-out").textContent = `Compiling & running active editor C file in live QEMU slot ${slotId}...`;
+  const res = await apiPost("/api/sdk/custom-run", {
+    app_name: "editor_custom_app",
+    source_code: src,
+    slot_id: slotId,
+    keep_qemu_running: true,
+  });
+  renderSdkTimeline(res.timeline || []);
+  document.getElementById("sdk-out").textContent = JSON.stringify(res, null, 2);
+};
+
 /* ---------- TAB 6: LIVE DEBUGGER v3 (EXEC CONTROL, THREADS, QUEUES, WATCHPOINTS, SSE) ---------- */
 
 function formatMemoryDump(memObj) {
@@ -1770,6 +1791,32 @@ document.getElementById("dbg-gdb-connect").onclick = async () => {
     renderDebugState(res);
   } catch (err) {
     banner.textContent = `GDB/MI error: ${err.message}`;
+  }
+};
+
+document.getElementById("dbg-btn-attach-ql").onclick = async () => {
+  const banner = document.getElementById("dbg-status-banner");
+  try {
+    banner.className = "status-banner mt-sm";
+    banner.textContent = "Attaching live QEMU GDB stub and resolving RIP...";
+    const res = await apiPost("/api/debug/attach-qemu-live", { auto_start: true });
+    if (!res.ok) {
+      banner.className = "status-banner mt-sm status-err";
+      banner.textContent = `Live QEMU GDB error: ${res.error || "attach failed"}`;
+      return;
+    }
+    const sym = (res.rip_symbol && (res.rip_symbol.symbol || res.rip_symbol.function)) || "unknown";
+    const loc = res.rip_symbol && res.rip_symbol.source ? ` (${res.rip_symbol.source})` : "";
+    banner.className = "status-banner mt-sm status-ok";
+    banner.textContent = `Live QEMU GDB ${res.gdb_remote} | RIP=${res.rip} -> ${sym}${loc} | gdb_available=${res.gdb_available}`;
+    const regMap = res.registers_map || {};
+    const keys = Object.keys(regMap);
+    document.getElementById("dbg-registers").innerHTML = keys
+      .map((k) => `<div class="reg-cell"><span>${escapeHtml(k.toUpperCase())}</span><span>${escapeHtml(regMap[k])}</span></div>`)
+      .join("");
+  } catch (err) {
+    banner.className = "status-banner mt-sm status-err";
+    banner.textContent = `Live QEMU GDB error: ${err.message}`;
   }
 };
 

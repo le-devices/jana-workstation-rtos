@@ -675,6 +675,21 @@ def stage_sdk_pipeline(log: list[str]) -> str | None:
     return None
 
 
+def stage_multislot_isolation(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6j/6] Multi-Slot #PF Isolation, Custom Editor App & Live QEMU GDB Attach (M10) ===")
+    m10_test = REPO_ROOT / "tests" / "test_multislot_isolation_and_gdb.py"
+    if not m10_test.exists():
+        log.append("[SKIP] Suite M10 multi-slot isolation ausente.")
+        return None
+    if not (shutil.which("qemu-system-x86_64") and shutil.which("grub-mkrescue")):
+        log.append("[SKIP] qemu-system-x86_64/grub-mkrescue ausentes.")
+        return "multislot-isolation"
+    run_cmd(["python3", "-m", "unittest", "tests/test_multislot_isolation_and_gdb.py", "-v"], timeout=240, log=log)
+    log.append(f"[PASS] Multi-Slot #PF Isolation + Custom SDK App + Live QEMU GDB Attach aprovado ({time.monotonic() - t0:.2f}s).")
+    return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="JANA RTOS Workstation master build & verification pipeline")
     parser.add_argument(
@@ -809,6 +824,14 @@ def main() -> int:
     finally:
         emit_lines(sdk_log)
 
+    m10_log: list[str] = []
+    try:
+        sk_m10 = stage_multislot_isolation(m10_log)
+        if sk_m10:
+            skipped.append(sk_m10)
+    finally:
+        emit_lines(m10_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -816,14 +839,14 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 9 (v1.2.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 10 (v1.3.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
         print(
-            f"JANA RTOS Workstation Milestone 9 (v1.2.0): 6/6 GATES + STUDIO + RELEASE + QEMU E2E + SDK APROVADOS! "
+            f"JANA RTOS Workstation Milestone 10 (v1.3.0): 6/6 GATES + STUDIO + RELEASE + QEMU E2E + SDK + M10 #PF/GDB APROVADOS! "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
     print("========================================================")

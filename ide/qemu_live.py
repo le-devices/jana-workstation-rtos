@@ -352,6 +352,29 @@ def parse_live_metrics(text: str) -> dict[str, Any]:
     }
 
 
+def parse_slot_live_lines(text: str) -> list[dict[str, Any]]:
+    slots: list[dict[str, Any]] = []
+    for m in re.finditer(
+        r"slot_live:\s+id=(\d+)\s+state=(\d+)\s+steps=(\d+)\s+yields=(\d+)\s+"
+        r"preempts=(\d+)\s+faults=(\d+)\s+faulted=(\d+)\s+exited=(\d+)\s+hb=(0x[0-9a-fA-F]+)",
+        text,
+    ):
+        slots.append(
+            {
+                "id": int(m.group(1)),
+                "state": int(m.group(2)),
+                "steps": int(m.group(3)),
+                "yields": int(m.group(4)),
+                "preempts": int(m.group(5)),
+                "faults": int(m.group(6)),
+                "faulted": int(m.group(7)),
+                "exited": int(m.group(8)),
+                "hb": m.group(9),
+            }
+        )
+    return slots
+
+
 def get_qemu_live_status() -> dict[str, Any]:
     with _LOCK:
         running = _is_running_unlocked()
@@ -394,6 +417,7 @@ def send_vuart_command(cmd: str, timeout_s: float = 5.0) -> dict[str, Any]:
             "cmd": clean,
             "output": out.strip(),
             "metrics": parse_live_metrics(out),
+            "slots": parse_slot_live_lines(out),
         }
 
 
@@ -597,6 +621,78 @@ def _rsp_recv_packet(sock: socket.socket, timeout_s: float = 5.0) -> str:
             if end >= 0 and len(buf) >= end + 3:
                 return buf[start : end + 3]
     return buf
+
+
+def upload_elf_to_mailbox(slot_id: int, elf_path: str | pathlib.Path, integrity_tag_u64: int) -> dict[str, Any]:
+    with _LOCK:
+        if not _is_running_unlocked() or not _STATE.get("shm_path"):
+            raise RuntimeError("QEMU live is not running")
+        shm_path = str(_STATE["shm_path"])
+    elf_bytes = pathlib.Path(elf_path).read_bytes()
+    _write_elf_mailbox(shm_path, slot_id=slot_id, elf_bytes=elf_bytes, integrity_tag_u64=integrity_tag_u64)
+    return {"ok": True, "slot_id": int(slot_id), "elf_size": len(elf_bytes), "integrity_tag_u64": int(integrity_tag_u64)}
+
+
+def _parse_x86_64_gdb_regs(pkt: str) -> dict[str, str]:
+    body = pkt
+    if body.startswith("$"):
+        body = body[1:]
+    hash_idx = body.find("#")
+    if hash_idx >= 0:
+        body = body[:hash_idx]
+    body = body.strip()
+    regs: dict[str, str] = {}
+    names_64 = [
+        "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp",
+        "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "rip",
+    ]
+    off = 0
+    for name in names_64:
+        chunk = body[off : off + 16]
+        if len(chunk) < 16 or not re.fullmatch(r"[0-9a-fA-F]{16}", chunk):
+            break
+        val = struct.unpack("<Q", bytes.fromhex(chunk))[0]
+        regs[name] = f"0x{val:016x}"
+        off += 16
+    for name in ("eflags", "cs", "ss"):
+        chunk = body[off : off + 8]
+        if len(chunk) < 8 or not re.fullmatch(r"[0-9a-fA-F]{8}", chunk):
+            break
+        val = struct.unpack("<I", bytes.fromhex(chunk))[0]
+        regs[name] = f"0x{val:08x}"
+        off += 8
+    return regs
+
+
+def read_gdb_live_registers(timeout_s: float = 5.0) -> dict[str, Any]:
+    with _LOCK:
+        if not _is_running_unlocked() or not _STATE.get("gdb_port"):
+            raise RuntimeError("QEMU live is not running")
+        gdb_port = int(_STATE["gdb_port"])
+
+    with socket.create_connection(("127.0.0.1", gdb_port), timeout=timeout_s) as s:
+        s.settimeout(timeout_s)
+        s.sendall(b"+" + _rsp_packet("qSupported:multiprocess+;swbreak+;hwbreak+"))
+        qsup = _rsp_recv_packet(s, timeout_s=timeout_s)
+        s.sendall(b"+" + _rsp_packet("g"))
+        raw_regs = _rsp_recv_packet(s, timeout_s=timeout_s)
+        # Immediately resume guest execution so subsequent live vUART/IVSHMEM calls keep running
+        s.sendall(b"+" + _rsp_packet("c"))
+
+    regs_map = _parse_x86_64_gdb_regs(raw_regs)
+    ok = qsup.startswith("$") and raw_regs.startswith("$") and "rip" in regs_map
+    return {
+        "ok": ok,
+        "gdb_remote": f"127.0.0.1:{gdb_port}",
+        "qSupported_reply": qsup[:160],
+        "rip": regs_map.get("rip", "0x0"),
+        "rsp": regs_map.get("rsp", "0x0"),
+        "eflags": regs_map.get("eflags", "0x0"),
+        "cs": regs_map.get("cs", "0x0"),
+        "ss": regs_map.get("ss", "0x0"),
+        "registers_map": regs_map,
+        "registers": [{"name": k, "value": v} for k, v in regs_map.items()],
+    }
 
 
 def probe_gdb_stub(timeout_s: float = 5.0) -> dict[str, Any]:

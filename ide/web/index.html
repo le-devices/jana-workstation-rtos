@@ -350,6 +350,16 @@
             <button class="btn" id="btn-sdk-oneclick">1-Click: Build -&gt; Check -&gt; Sign -&gt; Run in QEMU</button>
           </div>
         </div>
+        <div class="row-actions mt-sm">
+          <label>Fault Probe:
+            <select id="sdk-probe-select" class="input inline-input" style="width:240px">
+              <option value="sibling_invasion">sibling_invasion (Slot 1 -&gt; Slot 0 #PF)</option>
+              <option value="wx_write_violation">wx_write_violation (RO+X .text W^X #PF)</option>
+            </select>
+          </label>
+          <button class="btn-sm btn-warn" id="btn-sdk-isolation">Run Multi-Slot #PF Isolation Proof</button>
+          <button class="btn-sm" id="btn-sdk-custom-run">Build &amp; Run Active Editor C File in QEMU</button>
+        </div>
         <div id="sdk-timeline-view" class="small-list mt-sm"></div>
         <pre id="sdk-out" class="output-box mt-sm"></pre>
       </div>
@@ -384,6 +394,7 @@
             </select>
             <button class="btn-sm" id="dbg-btn-reset">&#8634; Reset</button>
             <button class="btn-sm btn-err" id="dbg-btn-stop">&#9632; Stop</button>
+            <button class="btn-sm" id="dbg-btn-attach-ql" title="Attach live QEMU GDB stub and resolve RIP">Attach Live QEMU GDB</button>
             <button class="btn-sm" id="dbg-btn-refresh">Refresh</button>
           </div>
         </div>
