@@ -35,6 +35,11 @@ typedef struct {
     uint64_t preempt_jitter;
     uint64_t preempt_samples;
     uint64_t last_yield_tsc;
+    uint64_t frame_seq;
+    uint64_t snap_exec_min;
+    uint64_t snap_exec_max;
+    uint64_t snap_exec_avg;
+    uint64_t snap_preempt_jitter;
     uint64_t ring[JANA_WCET_RING_SIZE];
     uint32_t ring_idx;
     int32_t plant_state;
@@ -80,6 +85,11 @@ int jana_app_main(void)
     g_bench.preempt_jitter = 0ULL;
     g_bench.preempt_samples = 0ULL;
     g_bench.last_yield_tsc = 0ULL;
+    g_bench.frame_seq = 0ULL;
+    g_bench.snap_exec_min = 0ULL;
+    g_bench.snap_exec_max = 0ULL;
+    g_bench.snap_exec_avg = 0ULL;
+    g_bench.snap_preempt_jitter = 0ULL;
     g_bench.ring_idx = 0U;
     g_bench.plant_state = 0;
     g_bench.sink = 1U;
@@ -138,16 +148,22 @@ int jana_app_main(void)
         g_bench.ring[g_bench.ring_idx] = exec_delta;
         g_bench.ring_idx = (g_bench.ring_idx + 1U) % JANA_WCET_RING_SIZE;
 
-        /* 3. Cycle exact 44-bit metrics in heartbeat word (1=min, 2=max, 3=avg, 4=preempt_jitter) */
-        kind = ((g_bench.exec_samples - 1ULL) & 3ULL) + 1ULL;
+        /* 3. Latch a coherent 4-word telemetry snapshot at each epoch start (kind=1)
+         *    so partial ring cuts always satisfy 0 < min <= avg <= max. */
+        kind = (g_bench.frame_seq & 3ULL) + 1ULL;
+        g_bench.frame_seq += 1ULL;
         if (kind == JANA_WCET_KIND_MIN) {
-            payload = g_bench.exec_min;
+            g_bench.snap_exec_min = g_bench.exec_min;
+            g_bench.snap_exec_max = g_bench.exec_max;
+            g_bench.snap_exec_avg = g_bench.exec_avg;
+            g_bench.snap_preempt_jitter = g_bench.preempt_jitter;
+            payload = g_bench.snap_exec_min;
         } else if (kind == JANA_WCET_KIND_MAX) {
-            payload = g_bench.exec_max;
+            payload = g_bench.snap_exec_max;
         } else if (kind == JANA_WCET_KIND_AVG) {
-            payload = g_bench.exec_avg;
+            payload = g_bench.snap_exec_avg;
         } else {
-            payload = g_bench.preempt_jitter;
+            payload = g_bench.snap_preempt_jitter;
         }
 
         (void)jana_sys_heartbeat(jana_wcet_pack_word(kind, payload));

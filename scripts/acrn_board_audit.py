@@ -42,6 +42,49 @@ ALLOWED_RTVM_CSTATES = {"C0", "C1", "C1E"}
 DEFAULT_STORAGE_POLICY = "Linux Service VM owns main SSD; NVMe/xHCI VT-d strictly optional"
 
 
+def _norm_iommu_group(val: Any) -> str:
+    """Normalize an IOMMU group identifier without dropping valid group 0."""
+    if val is None:
+        return ""
+    s = str(val).strip()
+    return s
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None:
+        return default
+    try:
+        return int(str(val).strip(), 0)
+    except (ValueError, TypeError):
+        return default
+
+
+def _normalize_cstate_name(raw: str) -> str:
+    """Normalize Linux cpuidle / BIOS C-state names (e.g. 'POLL'->'C0', 'C1E-ADL'->'C1E')."""
+    s = (raw or "").strip().upper()
+    if not s or s == "UNKNOWN":
+        return "unknown"
+    if s == "POLL":
+        return "C0"
+    m = re.match(r"^(C\d+E?)(?:[-_].*)?$", s)
+    if m:
+        return m.group(1)
+    return s
+
+
+def _decode_acrn_pci_bdf(bus_addr: str, dev_addr: str) -> str:
+    """Decode ACRN Board Inspector v3.x <bus address> + <device address> into BB:DD.F."""
+    bus_num = _safe_int(bus_addr, 0) & 0xFF
+    dval = _safe_int(dev_addr, -1)
+    if dval < 0:
+        return ""
+    # ACRN v3.x encodes device address as (dev << 16) | func (e.g. 0x00020000 -> dev 2, func 0)
+    # or (bus << 16) | (dev << 11) | (func << 8) in some versions; handle standard ACPI _ADR (dev<<16|func)
+    dev = (dval >> 16) & 0x1F
+    func = dval & 0x7
+    return f"{bus_num:02x}:{dev:02x}.{func}"
+
+
 def _read_text_safe(path: pathlib.Path) -> str:
     try:
         if path.exists():
@@ -130,6 +173,7 @@ def _probe_pci_devices() -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
 def probe_local_hardware() -> dict[str, Any]:
     """Read-only probe of local Linux/WSL2 host for Intel/ACRN hardware readiness."""
     cpu_flags: set[str] = set()
+    vmx_flags: set[str] = set()
     cpu_model = "unknown"
     logical_cpus = 0
     core_pairs: set[tuple[str, str]] = set()
@@ -164,6 +208,8 @@ def probe_local_hardware() -> dict[str, Any]:
                 cpu_model = kv["model name"]
             if not cpu_flags and "flags" in kv:
                 cpu_flags.update(kv["flags"].split())
+            if not vmx_flags and "vmx flags" in kv:
+                vmx_flags.update(kv["vmx flags"].split())
 
     if not physical_pcpus and logical_cpus > 0:
         physical_pcpus = list(range(logical_cpus))
@@ -179,25 +225,27 @@ def probe_local_hardware() -> dict[str, Any]:
     cmdline = _read_text_safe(pathlib.Path("/proc/cmdline"))
     dmar_present = pathlib.Path("/sys/firmware/acpi/tables/DMAR").exists()
 
-    # Intel RDT / CAT detection
-    rdt_flag = bool({"rdt_a", "cat_l3", "cat_l2"} & cpu_flags)
-    resctrl_info = pathlib.Path("/sys/fs/resctrl/info/L3")
+    # Intel RDT / CAT detection (never fabricate CLOS/CBM when resctrl is unmounted)
+    cat_flag = bool({"cat_l3", "cat_l2"} & cpu_flags)
     clos_count = 0
     cbm_len = 0
-    if resctrl_info.exists():
-        nc = _read_text_safe(resctrl_info / "num_closids")
-        cm = _read_text_safe(resctrl_info / "cbm_mask")
-        if nc.isdigit():
-            clos_count = int(nc)
-        if cm:
-            try:
-                cbm_len = bin(int(cm, 16)).count("1")
-            except ValueError:
-                pass
-    if rdt_flag and clos_count == 0:
-        clos_count = 4
-    if rdt_flag and cbm_len == 0:
-        cbm_len = 12
+    resctrl_mounted = False
+    for cache_lvl in ("L3", "L2"):
+        resctrl_info = pathlib.Path(f"/sys/fs/resctrl/info/{cache_lvl}")
+        if resctrl_info.exists():
+            resctrl_mounted = True
+            cat_flag = True
+            nc = _read_text_safe(resctrl_info / "num_closids")
+            cm = _read_text_safe(resctrl_info / "cbm_mask")
+            if nc.isdigit():
+                clos_count = int(nc)
+            if cm:
+                try:
+                    cbm_len = bin(int(cm, 16)).count("1")
+                except ValueError:
+                    pass
+            if clos_count > 0:
+                break
 
     # P-state / Turbo / HWP / C-state detection
     no_turbo = _read_text_safe(pathlib.Path("/sys/devices/system/cpu/intel_pstate/no_turbo"))
@@ -229,11 +277,15 @@ def probe_local_hardware() -> dict[str, Any]:
         cstate_names: list[str] = []
         idle_dir = pathlib.Path("/sys/devices/system/cpu/cpu0/cpuidle")
         if idle_dir.exists():
-            for st in sorted(idle_dir.glob("state[0-9]*")):
+            state_dirs = sorted(
+                idle_dir.glob("state[0-9]*"),
+                key=lambda p: _safe_int(p.name[5:], 9999),
+            )
+            for st in state_dirs:
                 dis = _read_text_safe(st / "disable")
                 name = _read_text_safe(st / "name")
                 if name and dis != "1":
-                    cstate_names.append(name)
+                    cstate_names.append(_normalize_cstate_name(name))
         if cstate_names:
             max_cstate = cstate_names[-1]
 
@@ -245,17 +297,18 @@ def probe_local_hardware() -> dict[str, Any]:
         "source": "local-probe",
         "board_name": board_name,
         "cpu_model": cpu_model,
-        "cpu_flags": sorted(cpu_flags),
-        "physical_cores": sorted(physical_pcpus),
+        "cpu_flags": sorted(cpu_flags | vmx_flags),
+        "physical_cores": sorted(set(physical_pcpus)),
         "logical_cpus": logical_cpus,
         "smt_enabled": smt_enabled,
         "vmx_supported": "vmx" in cpu_flags,
-        "ept_supported": ("ept" in cpu_flags) or ("vmx" in cpu_flags),
+        "ept_supported": ("ept" in cpu_flags) or ("ept" in vmx_flags),
         "x2apic_supported": "x2apic" in cpu_flags,
         "vtd_dmar_present": dmar_present,
         "iommu_groups": iommu_groups,
         "kernel_cmdline": cmdline,
-        "rdt_cat_supported": rdt_flag,
+        "rdt_cat_supported": cat_flag,
+        "resctrl_mounted": resctrl_mounted,
         "cat_clos_count": clos_count,
         "cat_cbm_len": cbm_len,
         "hwp_enabled": hwp_enabled,
@@ -272,7 +325,7 @@ def probe_local_hardware() -> dict[str, Any]:
 
 
 def load_board_xml_snapshot(board_xml_path: pathlib.Path) -> dict[str, Any]:
-    """Parse an ACRN Board Inspector XML into a normalized hardware snapshot."""
+    """Parse an ACRN Board Inspector XML (v3.x or v2.x/normalized) into a hardware snapshot."""
     tree = ET.parse(board_xml_path)
     root = tree.getroot()
     board_name = root.attrib.get("board", board_xml_path.stem)
@@ -285,20 +338,47 @@ def load_board_xml_snapshot(board_xml_path: pathlib.Path) -> dict[str, Any]:
     flags_text = _txt("./CPU_FLAGS") or _txt("./processors/flags")
     cpu_flags = sorted(set(flags_text.split())) if flags_text else []
 
-    # Physical cores from <CPU_PROCESSOR_INFO> or <processors>/<pcpu>
+    # Physical cores & logical CPUs:
+    # 1. ACRN v3.x Board Inspector: <processors><die><core><thread><cpu_id>
+    # 2. Normalized <processors>/<pcpu>
+    # 3. ACRN v2.x <CPU_PROCESSOR_INFO>
     phys_cores: list[int] = []
-    for p in root.findall("./processors/pcpu"):
-        cid = p.attrib.get("id") or (p.text.strip() if p.text else "")
-        if cid.isdigit():
-            phys_cores.append(int(cid))
+    logical_cpus = 0
+    inferred_smt: bool | None = None
+    core_nodes = root.findall("./processors//core")
+    if core_nodes:
+        max_threads_per_core = 0
+        for core_el in core_nodes:
+            threads = core_el.findall("./thread")
+            max_threads_per_core = max(max_threads_per_core, len(threads))
+            core_cpu_ids: list[int] = []
+            for th in threads:
+                cid_txt = (th.findtext("cpu_id") or th.attrib.get("cpu_id") or "").strip()
+                if cid_txt.isdigit():
+                    core_cpu_ids.append(int(cid_txt))
+            logical_cpus += len(core_cpu_ids) if core_cpu_ids else len(threads)
+            if core_cpu_ids:
+                phys_cores.append(min(core_cpu_ids))
+            elif core_el.attrib.get("id", "").isdigit():
+                phys_cores.append(int(core_el.attrib["id"]))
+        if max_threads_per_core > 0:
+            inferred_smt = max_threads_per_core > 1
+    if not phys_cores:
+        for p in root.findall("./processors/pcpu"):
+            cid = p.attrib.get("id") or (p.text.strip() if p.text else "")
+            if cid.isdigit():
+                phys_cores.append(int(cid))
     if not phys_cores:
         cpu_info_txt = _txt("./CPU_PROCESSOR_INFO")
         if cpu_info_txt:
             phys_cores = sorted({int(x) for x in re.findall(r"\b(\d+)\b", cpu_info_txt)})
+    phys_cores = sorted(set(phys_cores))
+    if logical_cpus == 0:
+        logical_cpus = len(phys_cores)
 
-    # CLOS / CAT info
+    # CLOS / CAT info (supports ACRN v3.x <caches><cache><capability id="CAT">, <l3_cat>, and v2.x <CLOS_INFO>)
     clos_info_txt = _txt("./CLOS_INFO")
-    cat_supported = ("cat_l3" in cpu_flags) or ("rdt_a" in cpu_flags) or ("L3" in clos_info_txt) or ("L2" in clos_info_txt)
+    cat_supported = ("cat_l3" in cpu_flags) or ("cat_l2" in cpu_flags) or ("L3" in clos_info_txt) or ("L2" in clos_info_txt)
     clos_count = 0
     cbm_len = 0
     m_clos = re.search(r"clos\s*max\s*:\s*(\d+)", clos_info_txt, re.IGNORECASE)
@@ -307,6 +387,26 @@ def load_board_xml_snapshot(board_xml_path: pathlib.Path) -> dict[str, Any]:
     m_mask = re.search(r"mask\s*max\s*:\s*(0x[0-9a-fA-F]+)", clos_info_txt, re.IGNORECASE)
     if m_mask:
         cbm_len = bin(int(m_mask.group(1), 16)).count("1")
+
+    # ACRN v3.x <caches><cache level="3|2"><capability id="CAT">
+    v3_cat_candidates: list[tuple[int, int, int]] = []
+    for cache_el in root.findall("./caches/cache"):
+        lvl = _safe_int(cache_el.attrib.get("level"), 0)
+        for cap_el in cache_el.findall("./capability"):
+            if (cap_el.attrib.get("id") or "").upper() in {"CAT", "L3_CAT", "L2_CAT"}:
+                c_num = _safe_int(cap_el.findtext("clos_number"), 0)
+                c_len = _safe_int(cap_el.findtext("capacity_mask_length"), 0)
+                v3_cat_candidates.append((lvl, c_num, c_len))
+    if v3_cat_candidates:
+        # Prefer L3 CAT over L2 CAT
+        v3_cat_candidates.sort(key=lambda t: t[0], reverse=True)
+        _, v3_clos, v3_cbm = v3_cat_candidates[0]
+        cat_supported = True
+        if v3_clos > 0:
+            clos_count = v3_clos
+        if v3_cbm > 0:
+            cbm_len = v3_cbm
+
     clos_node = root.find("./caches/l3_cat")
     if clos_node is not None:
         cat_supported = True
@@ -315,15 +415,20 @@ def load_board_xml_snapshot(board_xml_path: pathlib.Path) -> dict[str, Any]:
         if clos_node.attrib.get("cbm_len", "").isdigit():
             cbm_len = int(clos_node.attrib["cbm_len"])
 
-    # IOMMU / DMAR
+    # IOMMU / DMAR (v2.x <IOMMU_INFO>, normalized <iommu>, v3.x <dmar> / <acpi_tables> / <capability id="VT-d">)
     iommu_txt = _txt("./IOMMU_INFO")
-    dmar_present = ("DMAR" in iommu_txt.upper()) or (_txt("./iommu/dmar_present").lower() in {"y", "true", "1"})
+    v3_dmar = (
+        (root.find(".//dmar") is not None)
+        or any((t.attrib.get("id") or "").upper() == "DMAR" for t in root.findall(".//acpi_tables/table"))
+        or any((c.attrib.get("id") or "").upper() in {"VT-D", "VTD", "DMAR"} for c in root.findall(".//capability"))
+    )
+    dmar_present = ("DMAR" in iommu_txt.upper()) or (_txt("./iommu/dmar_present").lower() in {"y", "true", "1"}) or v3_dmar
 
     # Power / BIOS flags
     bios_pm = root.find("./power_policy")
     hwp_enabled: bool | None = None
     turbo_enabled: bool | None = None
-    smt_enabled: bool | None = None
+    smt_enabled: bool | None = inferred_smt
     max_cstate = "unknown"
     pkg_cstate = "unknown"
     if bios_pm is not None:
@@ -336,31 +441,64 @@ def load_board_xml_snapshot(board_xml_path: pathlib.Path) -> dict[str, Any]:
         max_cstate = bios_pm.attrib.get("max_cstate", "unknown")
         pkg_cstate = bios_pm.attrib.get("package_cstate_limit", "unknown")
 
-    # High memory regions
+    # High memory regions (normalized <high_region> or ACRN v3.x <memory><range start=... size=...>)
     ram_regions: list[dict[str, Any]] = []
     for reg in root.findall("./memory/high_region"):
         start_hpa = reg.attrib.get("start_hpa", "0x100000000")
-        size_mib = int(reg.attrib.get("size_mib", "512"))
+        size_mib = _safe_int(reg.attrib.get("size_mib"), 512)
         ram_regions.append({"start_hpa": start_hpa, "size_mib": size_mib})
+    if not ram_regions:
+        for rng in root.findall("./memory/range"):
+            start_val = _safe_int(rng.attrib.get("start"), 0)
+            size_bytes = _safe_int(rng.attrib.get("size"), 0)
+            if size_bytes == 0 and rng.attrib.get("end"):
+                end_val = _safe_int(rng.attrib.get("end"), 0)
+                if end_val >= start_val:
+                    size_bytes = end_val - start_val + 1
+            if start_val >= 0x100000000 and size_bytes >= (256 * 1024 * 1024):
+                ram_regions.append({"start_hpa": hex(start_val), "size_mib": size_bytes // (1024 * 1024)})
     if not ram_regions:
         ram_regions.append({"start_hpa": "0x100000000", "size_mib": 1024})
 
-    # PCI devices
+    # PCI devices (normalized <pci_devices>, ACRN v3.x <devices><bus type="pci"><device>, or v2.x <PCI_DEVICE>)
     pci_devices: list[dict[str, Any]] = []
     iommu_groups: dict[str, list[str]] = {}
     for pd in root.findall("./pci_devices/pci_dev"):
         bdf = pd.attrib.get("bdf", "").lower()
         desc = pd.attrib.get("desc", "")
-        role = pd.attrib.get("role") or _classify_pci_desc(desc)
-        grp = pd.attrib.get("iommu_group", "")
+        cls_hex = pd.attrib.get("class", "").lower()
+        role = pd.attrib.get("role") or _classify_pci_desc(desc, cls_hex)
+        grp = _norm_iommu_group(pd.attrib.get("iommu_group"))
         if bdf:
-            pci_devices.append({"bdf": bdf, "class": pd.attrib.get("class", ""), "role": role, "desc": desc, "iommu_group": grp})
-            if grp:
+            pci_devices.append({"bdf": bdf, "class": cls_hex, "role": role, "desc": desc, "iommu_group": grp})
+            if grp != "":
                 iommu_groups.setdefault(grp, []).append(bdf)
+    if not pci_devices:
+        for bus_el in root.findall("./devices//bus"):
+            if (bus_el.attrib.get("type") or "").lower() != "pci":
+                continue
+            bus_addr = bus_el.attrib.get("address", "0x0")
+            for dev_el in bus_el.findall("./device"):
+                bdf = (dev_el.attrib.get("bdf") or _decode_acrn_pci_bdf(bus_addr, dev_el.attrib.get("address", ""))).lower()
+                cls_hex = (dev_el.findtext("class") or dev_el.attrib.get("class") or "").strip().lower()
+                desc = (dev_el.findtext("description") or dev_el.attrib.get("description") or "").strip()
+                grp = _norm_iommu_group(dev_el.findtext("iommu_group") or dev_el.attrib.get("iommu_group"))
+                if bdf:
+                    pci_devices.append(
+                        {
+                            "bdf": bdf,
+                            "class": cls_hex,
+                            "role": _classify_pci_desc(desc, cls_hex),
+                            "desc": desc or f"PCI device {bdf}",
+                            "iommu_group": grp,
+                        }
+                    )
+                    if grp != "":
+                        iommu_groups.setdefault(grp, []).append(bdf)
     pci_txt = _txt("./PCI_DEVICE")
     if pci_txt and not pci_devices:
         for line in pci_txt.splitlines():
-            m = re.match(r"^\s*([0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])\s+(.+)$", line)
+            m = re.match(r"^\s*(?:[0-9a-fA-F]{4}:)?([0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])\s+(.+)$", line)
             if m:
                 bdf = m.group(1).lower()
                 desc = m.group(2).strip()
@@ -371,8 +509,8 @@ def load_board_xml_snapshot(board_xml_path: pathlib.Path) -> dict[str, Any]:
         "board_name": board_name,
         "cpu_model": cpu_model,
         "cpu_flags": cpu_flags,
-        "physical_cores": sorted(set(phys_cores)),
-        "logical_cpus": len(phys_cores),
+        "physical_cores": phys_cores,
+        "logical_cpus": logical_cpus,
         "smt_enabled": smt_enabled,
         "vmx_supported": ("vmx" in cpu_flags) or (_txt("./capabilities/vmx").lower() in {"y", "true", "1"}),
         "ept_supported": ("ept" in cpu_flags) or (_txt("./capabilities/ept").lower() in {"y", "true", "1"}),
@@ -413,10 +551,11 @@ def _build_xml_guidance(
     vtd_optional: bool,
 ) -> dict[str, Any]:
     baseline_text = scenario_xml_path.read_text(encoding="utf-8")
-    tree = ET.parse(scenario_xml_path)
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    tree = ET.parse(scenario_xml_path, parser=parser)
     root = tree.getroot()
 
-    phys_cores = [int(c) for c in snapshot.get("physical_cores") or []]
+    phys_cores = sorted({_safe_int(c, -1) for c in (snapshot.get("physical_cores") or []) if _safe_int(c, -1) >= 0})
     if len(phys_cores) >= 4:
         svc_pcpus = phys_cores[:2]
         rt_pcpus = phys_cores[2:4]
@@ -446,7 +585,7 @@ def _build_xml_guidance(
         ram_regions = snapshot.get("ram_high_regions") or []
         chosen_hpa = "0x100000000"
         for reg in ram_regions:
-            if int(reg.get("size_mib", 0)) >= 256:
+            if _safe_int(reg.get("size_mib"), 0) >= 256:
                 chosen_hpa = str(reg.get("start_hpa") or "0x100000000")
                 break
         hpa_el = rt_vm.find("./memory/hpa_region/start_hpa")
@@ -489,28 +628,53 @@ def _build_xml_guidance(
             "OPTIONAL_RESTRICTED_XHCI": dedicated_rt_xhci,
             "OPTIONAL_SECONDARY_NVME_RAW_LBA": secondary_nvme,
         }
-        for pd in svc_vm.findall("./pci_devs/pci_dev"):
-            role = (pd.findtext("role") or "").strip()
-            cand = svc_map.get(role)
-            if cand and cand.get("bdf") and cand.get("iommu_group"):
-                bdf_el = pd.find("bdf")
-                grp_el = pd.find("vtd_iommu_group")
-                if bdf_el is not None:
-                    bdf_el.text = str(cand["bdf"])
-                if grp_el is not None:
-                    grp_el.text = str(cand["iommu_group"])
-        for pd in rt_vm.findall("./pci_devs/pci_dev"):
-            role = (pd.findtext("role") or "").strip()
-            cand = rt_map.get(role)
-            if cand and cand.get("bdf") and cand.get("iommu_group"):
-                bdf_el = pd.find("bdf")
-                grp_el = pd.find("vtd_iommu_group")
-                if bdf_el is not None:
-                    bdf_el.text = str(cand["bdf"])
-                if grp_el is not None:
-                    grp_el.text = str(cand["iommu_group"])
+        svc_container = svc_vm.find("./pci_devs")
+        if svc_container is not None:
+            svc_matched = 0
+            to_prune_svc: list[ET.Element] = []
+            for pd in list(svc_container.findall("./pci_dev")):
+                role = (pd.findtext("role") or "").strip()
+                cand = svc_map.get(role)
+                grp = _norm_iommu_group(cand.get("iommu_group")) if cand else ""
+                if cand and cand.get("bdf") and grp != "":
+                    svc_matched += 1
+                    bdf_el = pd.find("bdf")
+                    grp_el = pd.find("vtd_iommu_group")
+                    if bdf_el is not None:
+                        bdf_el.text = str(cand["bdf"])
+                    if grp_el is not None:
+                        grp_el.text = grp
+                else:
+                    to_prune_svc.append(pd)
+            if svc_matched > 0:
+                for stale in to_prune_svc:
+                    svc_container.remove(stale)
 
-    suggested_xml = '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding="unicode")
+        rt_container = rt_vm.find("./pci_devs")
+        if rt_container is not None:
+            rt_matched = 0
+            to_prune_rt: list[ET.Element] = []
+            for pd in list(rt_container.findall("./pci_dev")):
+                role = (pd.findtext("role") or "").strip()
+                cand = rt_map.get(role)
+                grp = _norm_iommu_group(cand.get("iommu_group")) if cand else ""
+                if cand and cand.get("bdf") and grp != "":
+                    rt_matched += 1
+                    bdf_el = pd.find("bdf")
+                    grp_el = pd.find("vtd_iommu_group")
+                    if bdf_el is not None:
+                        bdf_el.text = str(cand["bdf"])
+                    if grp_el is not None:
+                        grp_el.text = grp
+                else:
+                    to_prune_rt.append(pd)
+            if rt_matched > 0:
+                for stale in to_prune_rt:
+                    rt_container.remove(stale)
+
+    root_idx = baseline_text.find("<acrn-config")
+    xml_prolog = baseline_text[:root_idx] if root_idx >= 0 else '<?xml version="1.0" encoding="utf-8"?>\n'
+    suggested_xml = xml_prolog + ET.tostring(root, encoding="unicode")
     if not suggested_xml.endswith("\n"):
         suggested_xml += "\n"
 
@@ -606,14 +770,23 @@ def evaluate_board_audit(
     }
 
     # 3. Intel RDT / CAT CLOS
-    rdt_ok = bool(snapshot.get("rdt_cat_supported")) and int(snapshot.get("cat_clos_count") or 0) >= 2
+    rdt_supported = bool(snapshot.get("rdt_cat_supported"))
+    clos_count = _safe_int(snapshot.get("cat_clos_count"), 0)
+    cbm_len = _safe_int(snapshot.get("cat_cbm_len"), 0)
+    rdt_ok = rdt_supported and clos_count >= 2
     if not rdt_ok:
-        blocking_issues.append("Intel RDT / CAT with >= 2 CLOS not detected (required for CAST-32A L2/L3 cache isolation).")
+        if rdt_supported and clos_count == 0:
+            blocking_issues.append(
+                "Intel CAT flag detected, but CLOS count could not be read "
+                "(mount /sys/fs/resctrl or pass --board-xml from ACRN Board Inspector)."
+            )
+        else:
+            blocking_issues.append("Intel RDT / CAT with >= 2 CLOS not detected (required for CAST-32A L2/L3 cache isolation).")
     checks["intel_rdt_cat"] = {
         "status": "PASS" if rdt_ok else "FAIL",
-        "rdt_cat_supported": bool(snapshot.get("rdt_cat_supported")),
-        "clos_count": int(snapshot.get("cat_clos_count") or 0),
-        "cbm_len": int(snapshot.get("cat_cbm_len") or 0),
+        "rdt_cat_supported": rdt_supported,
+        "clos_count": clos_count,
+        "cbm_len": cbm_len,
         "req": "HLR-SYS-005",
     }
 
@@ -621,8 +794,9 @@ def evaluate_board_audit(
     hwp = snapshot.get("hwp_enabled")
     turbo = snapshot.get("turbo_enabled")
     smt = snapshot.get("smt_enabled")
-    max_cs = str(snapshot.get("max_cstate_detected") or "unknown")
-    pkg_cs = str(snapshot.get("package_cstate_limit") or "unknown")
+    max_cs_raw = str(snapshot.get("max_cstate_detected") or "unknown")
+    max_cs = _normalize_cstate_name(max_cs_raw)
+    pkg_cs = _normalize_cstate_name(str(snapshot.get("package_cstate_limit") or "unknown"))
     pwr_fails: list[str] = []
     if hwp is not False:
         pwr_fails.append(f"HWP must be disabled (detected={hwp})")
@@ -631,7 +805,7 @@ def evaluate_board_audit(
     if smt is not False:
         pwr_fails.append(f"Hyper-Threading/SMT should be disabled for RT-VM cores (detected={smt})")
     if max_cs not in ALLOWED_RTVM_CSTATES:
-        pwr_fails.append(f"Core max C-state '{max_cs}' exceeds allowed {sorted(ALLOWED_RTVM_CSTATES)}")
+        pwr_fails.append(f"Core max C-state '{max_cs_raw}' exceeds allowed {sorted(ALLOWED_RTVM_CSTATES)}")
     if pkg_cs != "C0":
         pwr_fails.append(f"Package C-state limit '{pkg_cs}' must be locked to 'C0'")
     for msg in pwr_fails:
@@ -649,7 +823,7 @@ def evaluate_board_audit(
     }
 
     # 5. Physical CPU Topology & Pinning
-    phys_cores = snapshot.get("physical_cores") or []
+    phys_cores = sorted({_safe_int(c, -1) for c in (snapshot.get("physical_cores") or []) if _safe_int(c, -1) >= 0})
     topo_ok = len(phys_cores) >= 4
     if not topo_ok:
         blocking_issues.append(f"At least 4 physical cores recommended for Hybrid Scenario (detected={len(phys_cores)}).")
@@ -657,7 +831,7 @@ def evaluate_board_audit(
         "status": "PASS" if topo_ok else "FAIL",
         "physical_core_count": len(phys_cores),
         "physical_cores": phys_cores,
-        "logical_cpus": int(snapshot.get("logical_cpus") or 0),
+        "logical_cpus": _safe_int(snapshot.get("logical_cpus"), 0),
         "req": "HLR-SYS-002, HLR-MC-001",
     }
 
@@ -669,22 +843,36 @@ def evaluate_board_audit(
     pci_ok = True
     pci_issues: list[str] = []
     if vtd_optional:
-        svc_groups = {
-            str(d.get("iommu_group"))
-            for d in [*(nvmes[:1]), *(nics[:1]), *(xhcis[:1]), *[x for x in pci_devices if x.get("role") == "gpu"][:1]]
-            if d.get("iommu_group")
-        }
         rt_candidates = [*(nics[1:2]), *(xhcis[1:2]), *(nvmes[1:2])]
+        rt_bdfs = {str(d.get("bdf") or "").lower() for d in rt_candidates if d.get("bdf")}
+        # Any PCI device not assigned to RT-VM remains owned by Linux Service VM
+        non_rt_groups = {
+            _norm_iommu_group(d.get("iommu_group"))
+            for d in pci_devices
+            if str(d.get("bdf") or "").lower() not in rt_bdfs and _norm_iommu_group(d.get("iommu_group")) != ""
+        }
+        norm_iommu_map = {_norm_iommu_group(k): [str(b).lower() for b in (v or [])] for k, v in iommu_groups.items()}
+        seen_rt_groups: set[str] = set()
         if not rt_candidates:
             pci_ok = False
             pci_issues.append("VT-d optional profile requested but no secondary dedicated NIC/xHCI/NVMe found.")
         for cand in rt_candidates:
-            grp = str(cand.get("iommu_group") or "")
-            if not grp or grp in svc_groups:
+            bdf = str(cand.get("bdf") or "").lower()
+            grp = _norm_iommu_group(cand.get("iommu_group"))
+            peers_outside_rt = [b for b in norm_iommu_map.get(grp, []) if b not in rt_bdfs] if grp != "" else []
+            if grp == "" or grp in non_rt_groups or peers_outside_rt:
                 pci_ok = False
                 pci_issues.append(
-                    f"VT-d candidate {cand.get('bdf')} ({cand.get('role')}) lacks disjoint IOMMU group (group={grp!r})."
+                    f"VT-d candidate {cand.get('bdf')} ({cand.get('role')}) lacks disjoint IOMMU group "
+                    f"(group={grp!r}, non_rt_peers={peers_outside_rt})."
                 )
+            elif grp in seen_rt_groups:
+                pci_ok = False
+                pci_issues.append(
+                    f"VT-d candidate {bdf} ({cand.get('role')}) shares IOMMU group {grp!r} with another RT-VM device."
+                )
+            else:
+                seen_rt_groups.add(grp)
         for msg in pci_issues:
             blocking_issues.append(msg)
     checks["pci_bdfs"] = {

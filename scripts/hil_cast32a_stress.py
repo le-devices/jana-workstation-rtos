@@ -246,9 +246,16 @@ class StressLoadController:
         self._procs.clear()
 
 
-def _run_peer(peer_bin: str, args: list[str]) -> dict[str, Any]:
+def _run_peer(peer_bin: str, args: list[str], allow_empty: bool = False) -> dict[str, Any]:
     proc = subprocess.run([peer_bin, *args], cwd=str(REPO_ROOT), text=True, capture_output=True, timeout=15)
     if proc.returncode != 0:
+        if allow_empty and proc.stdout.strip().startswith("{"):
+            try:
+                parsed = json.loads(proc.stdout)
+                if isinstance(parsed, dict) and "status" in parsed:
+                    return parsed
+            except json.JSONDecodeError:
+                pass
         raise RuntimeError(f"jana_linux_peer failed (rc={proc.returncode}): {proc.stderr}\n{proc.stdout}")
     return json.loads(proc.stdout)
 
@@ -263,12 +270,23 @@ def _run_ivshmem_phase(
     recv_timeout_s: float = 5.0,
 ) -> dict[str, Any]:
     """Execute N IVSHMEM Linux->RTOS->Linux ACK round-trips and record latency stats in microseconds."""
+    if int(samples) < 1:
+        raise ValueError(f"samples must be >= 1 (got {samples})")
+    samples = int(samples)
     latencies_us: list[float] = []
     errors = 0
     error_details: list[str] = []
 
     st_before = _run_peer(peer_bin, ["--dev", dev_path, "--mode", "status"])
     _run_peer(peer_bin, ["--dev", dev_path, "--mode", "handshake"])
+
+    # Drain any stale unread RTOS->Linux frames left from previous sessions so seqs stay aligned
+    drained_stale = 0
+    for _ in range(64):
+        stale = _run_peer(peer_bin, ["--dev", dev_path, "--mode", "recv-linux"], allow_empty=True)
+        if stale.get("status") != 0:
+            break
+        drained_stale += 1
 
     for idx in range(samples):
         seq = seq_start + idx
@@ -293,9 +311,14 @@ def _run_ivshmem_phase(
         deadline = time.monotonic() + recv_timeout_s
         recv: dict[str, Any] = {"status": -1}
         while time.monotonic() < deadline:
-            recv = _run_peer(peer_bin, ["--dev", dev_path, "--mode", "recv-linux"])
-            if recv.get("status") == 0:
-                break
+            cand = _run_peer(peer_bin, ["--dev", dev_path, "--mode", "recv-linux"], allow_empty=True)
+            if cand.get("status") == 0:
+                if cand.get("seq") == seq:
+                    recv = cand
+                    break
+                drained_stale += 1
+                recv = cand
+                continue
             time.sleep(0.01)
         t1 = time.perf_counter_ns()
         lat_us = (t1 - t0) / 1000.0
@@ -317,6 +340,7 @@ def _run_ivshmem_phase(
         "phase": phase_tag,
         "samples_requested": samples,
         "samples_succeeded": len(latencies_us),
+        "drained_stale": drained_stale,
         "errors": errors,
         "error_details": error_details[:5],
         "rtos_hb_before": int(st_before.get("rtos_hb", 0)),
@@ -328,6 +352,14 @@ def _run_ivshmem_phase(
 
 def _query_vuart_tcp(host: str, port: int, cmd: str, timeout_s: float = 5.0) -> str:
     with socket.create_connection((host, port), timeout=timeout_s) as s:
+        # Drain any pre-existing banner/prompt bytes so we wait for our command's reply
+        s.settimeout(0.05)
+        while True:
+            try:
+                if not s.recv(4096):
+                    break
+            except socket.timeout:
+                break
         s.settimeout(0.25)
         s.sendall((cmd + "\r").encode("utf-8"))
         chunks: list[bytes] = []
@@ -357,6 +389,11 @@ def run_qemu_live_stress(
     keep_qemu_running: bool = False,
 ) -> dict[str, Any]:
     """Run full CAST-32A Baseline vs. Stressed harness against live SMP QEMU + Ring 3 wcet_jitter_bench."""
+    if int(samples) < 1:
+        raise ValueError(f"samples must be >= 1 (got {samples})")
+    if int(cpu_workers) < 0 or int(mem_mb) < 0:
+        raise ValueError("cpu_workers and mem_mb must be >= 0")
+    samples = int(samples)
     deploy_flow.ensure_native_tools_built()
     peer_bin = str(deploy_flow.LINUX_PEER_BIN)
 
@@ -376,8 +413,11 @@ def run_qemu_live_stress(
         shm_path = str(st_q["shm_path"])
         sig = build_res["signed_image"]
 
-        # Load and start Ring 3 wcet_jitter_bench in Slot 0
+        # Load and start Ring 3 wcet_jitter_bench in Slot 0 (ensure clean slot if reusing QEMU)
         qemu_live.send_vuart_command("mode maint")
+        if not started_here:
+            qemu_live.send_vuart_command("app stop 0")
+            qemu_live.send_vuart_command("app uninstall 0")
         qemu_live.upload_elf_to_mailbox(0, sig["elf_path"], sig["integrity_tag_u64"])
         inst = qemu_live.send_vuart_command("app install 0")
         qemu_live.send_vuart_command("app start 0")
@@ -442,7 +482,12 @@ def run_qemu_live_stress(
             "slot_loaded_ok": "slot_pml4_loaded=OK" in inst["output"],
             "rtos_zero_faults": rtos_faults == 0,
             "hm_healthy": hm_healthy,
-            "ivshmem_zero_errors": (base_iv["errors"] == 0) and (stress_iv["errors"] == 0),
+            "ivshmem_zero_errors": (
+                base_iv["errors"] == 0
+                and stress_iv["errors"] == 0
+                and base_iv["samples_succeeded"] == samples
+                and stress_iv["samples_succeeded"] == samples
+            ),
             "rtos_hb_advanced": base_iv["rtos_hb_advanced"] and stress_iv["rtos_hb_advanced"],
             "slot0_no_starvation": slot0_steps_delta > 0,
             "smp_ap1_alive": ap1_ticks_delta > 0,
@@ -523,6 +568,11 @@ def run_acrn_hw_stress(
     max_interference_ratio: float | None = None,
 ) -> dict[str, Any]:
     """Run CAST-32A stress harness on a physical Intel/ACRN Linux Service VM (/dev/uio0)."""
+    if int(samples) < 1:
+        raise ValueError(f"samples must be >= 1 (got {samples})")
+    if int(cpu_workers) < 0 or int(mem_mb) < 0:
+        raise ValueError("cpu_workers and mem_mb must be >= 0")
+    samples = int(samples)
     deploy_flow.ensure_native_tools_built()
     peer_bin = str(deploy_flow.LINUX_PEER_BIN)
     if not pathlib.Path(uio_dev).exists():
@@ -539,10 +589,15 @@ def run_acrn_hw_stress(
         stress.stop()
 
     wcet_hw: dict[str, Any] = {"valid": False, "note": "No --vuart-tcp provided"}
-    if vuart_tcp and ":" in vuart_tcp:
+    hm_hw_output: str | None = None
+    if vuart_tcp:
+        if ":" not in vuart_tcp:
+            raise ValueError(f"Invalid --vuart-tcp format (expected host:port): {vuart_tcp!r}")
         host, port_s = vuart_tcp.rsplit(":", 1)
-        trace_raw = _query_vuart_tcp(host, int(port_s), "trace")
+        port_i = int(port_s)
+        trace_raw = _query_vuart_tcp(host, port_i, "trace")
         wcet_hw = decode_wcet_timeline(qemu_live.parse_live_timeline(trace_raw))
+        hm_hw_output = _query_vuart_tcp(host, port_i, "hm")
 
     base_p99 = float(base_iv["latency_us"]["p99"])
     stress_p99 = float(stress_iv["latency_us"]["p99"])
@@ -560,11 +615,19 @@ def run_acrn_hw_stress(
         sla_ok = False
         sla_notes.append(f"Interference p99 ratio ({p99_ratio}x) > SLA ({max_interference_ratio}x)")
 
-    invariants = {
-        "ivshmem_zero_errors": (base_iv["errors"] == 0) and (stress_iv["errors"] == 0),
+    invariants: dict[str, bool] = {
+        "ivshmem_zero_errors": (
+            base_iv["errors"] == 0
+            and stress_iv["errors"] == 0
+            and base_iv["samples_succeeded"] == samples
+            and stress_iv["samples_succeeded"] == samples
+        ),
         "rtos_hb_advanced": base_iv["rtos_hb_advanced"] and stress_iv["rtos_hb_advanced"],
         "sla_ok": sla_ok,
     }
+    if vuart_tcp:
+        invariants["wcet_bench_hw_valid"] = bool(wcet_hw.get("valid"))
+        invariants["hm_healthy"] = bool(hm_hw_output and "p0:s0/f0" in hm_hw_output)
     return {
         "ok": True,
         "overall_pass": all(invariants.values()),
@@ -658,6 +721,11 @@ def main() -> int:
 
     if args._stress_worker is not None:
         return _run_stress_worker_loop(args._stress_worker, args.mem_mb, args.stress_cpus)
+
+    if args.samples < 1:
+        parser.error("--samples must be >= 1")
+    if args.cpu_workers < 0 or args.mem_mb < 0:
+        parser.error("--cpu-workers and --mem-mb must be >= 0")
 
     if args.target == "qemu-live":
         report = run_qemu_live_stress(
