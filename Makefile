@@ -70,7 +70,7 @@ OBJS := \
 	$(OBJ_DIR)/smp.o \
 	$(OBJ_DIR)/idt.o
 
-.PHONY: all kernel test studio studio-native studio-test release-check evidence-bundle qemu-live e2e-qemu sdk-build sdk-test isolation-test sbom tql5-qual m11-test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
+.PHONY: all kernel test studio studio-native studio-test release-check evidence-bundle qemu-live e2e-qemu sdk-build sdk-test isolation-test sbom tql5-qual m11-test hil-audit hil-stress m12-test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
 
 all: kernel
 
@@ -238,13 +238,22 @@ isolation-test: kernel studio-native
 	$(PYTHON) -m unittest tests/test_multislot_isolation_and_gdb.py -v
 
 sbom: kernel
-	$(PYTHON) scripts/build_sbom.py --version 1.4.0
+	$(PYTHON) scripts/build_sbom.py --version 1.5.0
 
 tql5-qual:
 	$(PYTHON) certification/scripts/run_tool_qualification.py
 
 m11-test: kernel
 	$(PYTHON) -m unittest tests/test_do330_sbom_repro.py -v
+
+hil-audit:
+	$(PYTHON) scripts/acrn_board_audit.py --local-probe
+
+hil-stress: kernel studio-native
+	$(PYTHON) scripts/hil_cast32a_stress.py --target qemu-live --samples 8 --cpu-workers 1 --mem-mb 4
+
+m12-test: kernel studio-native
+	$(PYTHON) -m unittest tests/test_hil_day1_and_wcet.py -v
 
 verify:
 	$(PYTHON) scripts/build_and_verify.py

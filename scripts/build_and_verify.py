@@ -671,7 +671,7 @@ def stage_sdk_pipeline(log: list[str]) -> str | None:
         log.append("[SKIP] qemu-system-x86_64/grub-mkrescue ausentes.")
         return "sdk-pipeline"
     run_cmd(["python3", "-m", "unittest", "tests/test_sdk_pipeline.py", "-v"], timeout=240, log=log)
-    log.append(f"[PASS] SDK libjana-posix.a + 3 apps + 1-Click Pipeline + RDTSC Timeline aprovado ({time.monotonic() - t0:.2f}s).")
+    log.append(f"[PASS] SDK libjana-posix.a + 4 apps + 1-Click Pipeline + RDTSC Timeline aprovado ({time.monotonic() - t0:.2f}s).")
     return None
 
 
@@ -699,6 +699,18 @@ def stage_do330_sbom(log: list[str]) -> str | None:
         return None
     run_cmd(["python3", "-m", "unittest", "tests/test_do330_sbom_repro.py", "-v"], timeout=240, log=log)
     log.append(f"[PASS] DO-330 TQL-5 (14/14, 7/7 mutantes) + SOI-1..4 + SBOM CycloneDX 1.5 + Dockerfile aprovado ({time.monotonic() - t0:.2f}s).")
+    return None
+
+
+def stage_hil_day1_wcet(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6l/6] Kit 'Day 1' Intel/ACRN Board Audit, WCET/Jitter SDK App & CAST-32A Stress Harness (M12) ===")
+    m12_test = REPO_ROOT / "tests" / "test_hil_day1_and_wcet.py"
+    if not m12_test.exists():
+        log.append("[SKIP] Suite M12 HIL/WCET ausente.")
+        return None
+    run_cmd(["python3", "-m", "unittest", "tests/test_hil_day1_and_wcet.py", "-v"], timeout=240, log=log)
+    log.append(f"[PASS] Intel/ACRN Board Audit + Ring 3 wcet_jitter_bench + CAST-32A Stress Harness aprovado ({time.monotonic() - t0:.2f}s).")
     return None
 
 
@@ -852,6 +864,14 @@ def main() -> int:
     finally:
         emit_lines(m11_log)
 
+    m12_log: list[str] = []
+    try:
+        sk_m12 = stage_hil_day1_wcet(m12_log)
+        if sk_m12:
+            skipped.append(sk_m12)
+    finally:
+        emit_lines(m12_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -859,14 +879,14 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 11 (v1.4.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 12 (v1.5.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
         print(
-            f"JANA RTOS Workstation Milestone 11 (v1.4.0): 6/6 GATES + STUDIO + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM APROVADOS! "
+            f"JANA RTOS Workstation Milestone 12 (v1.5.0): 6/6 GATES + STUDIO + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET APROVADOS! "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
     print("========================================================")

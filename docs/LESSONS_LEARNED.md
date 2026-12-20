@@ -275,3 +275,19 @@ Este documento consolida a memória técnica empírica do projeto **JANA RTOS Wo
 
 ### Evoluções de Engenharia Aplicadas no M11
 1. **Pacote DO-330 TQL-5 + Auditoria SOI-1..SOI-4 + Supply Chain:** `certification/docs/{09-do330-tqp-tool-qualification-plan.md,10-do330-tas-tool-accomplishment-summary.md,11-soi-audit-checklist.md}` (`26/31` objetivos `CLOSED` em software/formal/QEMU, `5/31` abertos explicitamente para HIL/DER), `scripts/build_sbom.py`, `Dockerfile` reprodutível, alvos `make sbom`/`tql5-qual`/`m11-test` e estágio `[6k/6]` (`tests/test_do330_sbom_repro.py`).
+
+---
+
+## 15. Lições Consolidadas do Milestone 12 — Kit "Day 1" Intel/ACRN HIL & Benchmark WCET/Jitter (*Kaizen*)
+
+### O que deu certo (Padrões replicados no M12)
+1. **Codificação exata de 44 bits no `heartbeat` do Ring 3 `wcet_jitter_bench` (`0x5743<kind:4b><cycles:44b>`):** Multiplexar `exec_min` (`kind=1`), `exec_max` (`kind=2`), `exec_avg` (`kind=3`) e `preempt_jitter` (`kind=4`) nos 64 bits de `jana_sys_heartbeat()` permitiu extrair métricas `RDTSC` exatas (sem truncamento e sem alterar `kernel/kmain.c` nem nenhum dos 15 módulos verificados) diretamente do anel `rt_timeline` (`trace`) no QEMU vivo e no alvo físico (`3456` bytes ELF64, `0` símbolos indefinidos, `0` instruções SIMD/FPU, W^X válido).
+2. **Estresse CPU + memória/LLC isolado via `subprocess.Popen(..., close_fds=True)` (`scripts/hil_cast32a_stress.py`):** Evitar `multiprocessing.fork()` em processos que mantêm sockets TCP abertos para o QEMU vUART eliminou risco de duplicação de descritores e contenção de GIL, ao mesmo tempo em que habilitou `os.sched_setaffinity` (`--stress-cpus 0,1`) para isolar a carga na *Service VM* Linux em hardware físico Intel/ACRN.
+3. **Validação cruzada automática do XML adaptado em `scripts/acrn_board_audit.py`:** Submeter o `suggested_xml` gerado a partir de fixtures JSON, `board.xml` do ACRN Board Inspector ou `--local-probe` diretamente ao `validate_acrn_xml.validate_profile(...)` garantiu que todo *unified diff* produzido respeite `CLOS_MASK` disjuntas, *pinning* exclusivo de pCPUs, travas `<POWER_MANAGEMENT>` e política padrão de SSD principal na *Service VM* Linux.
+
+### O que deu errado (Anti-padrões evitados/corrigidos no M12)
+1. **Lista estática de 3 exemplos SDK em `tests/test_sdk_pipeline.py`:** Adicionar o 4º exemplo oficial `sdk/examples/wcet_jitter_bench/main.c` expandiu `jana_app_build.list_examples()` de `3` para `4` itens; atualizar as asserções de lista/contagem em `tests/test_sdk_pipeline.py` (além de `ide/sdk_builder.py` e `ide/web/index.html`) manteve o gate `[6i/6]` sincronizado e passando a cobrir automaticamente compilação, `cppcheck`, W^X e assinatura do novo app.
+2. **Separação explícita entre ambiente emulado (`qemu-tcg-emulated`) e hardware físico (`acrn-physical-hardware`):** No QEMU TCG sobre WSL2, a preempção do escalonador do host produz picos reais em `exec_max` (`~1.37M` ciclos vs. `exec_min ~2.49k` ciclos) e `preempt_jitter` (`~28M` ciclos), confirmando a sensibilidade do benchmark ao *jitter* de preempção e reforçando que os números finais de WCET/CAST-32A para certificação devem ser coletados via `--target acrn-hw` sobre Intel CAT físico.
+
+### Evoluções de Engenharia Aplicadas no M12
+1. **Kit "Day 1" Intel/ACRN completo e testado offline + QEMU vivo:** `scripts/acrn_board_audit.py` (fixtures positivo/negativo/VT-d/conflito IOMMU, parser de Board Inspector XML, probe local e diff unificado), `sdk/examples/wcet_jitter_bench/main.c`, `scripts/hil_cast32a_stress.py` (`qemu-live` + `acrn-hw`), alvos `make hil-audit`/`hil-stress`/`m12-test`, atualização de `docs/ACRN_HARDWARE_BRINGUP.md` / `certification/docs/00-psac-plan.md` e estágio `[6l/6]` (`tests/test_hil_day1_and_wcet.py`).

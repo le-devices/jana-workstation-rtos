@@ -40,7 +40,7 @@ jana-rtos/
 ├── docs/
 │   ├── README.md                   # Documentação pública de arquitetura e uso (Apache-2.0)
 │   ├── ACRN_HARDWARE_BRINGUP.md    # Guia de bring-up físico Intel x86_64 + ACRN Hybrid Scenario (M7)
-│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1..M11: padrões, anti-padrões e evoluções)
+│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1..M12: padrões, anti-padrões e evoluções)
 ├── configs/acrn/                   # Perfis ACRN Hybrid Scenario XML (referência padrão + VT-d opcional)
 ├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, HM, Power, IVSHMEM, Drivers Ring 3 VT-d, Slot Loader, POSIX, Shell)
 ├── include/posix/                  # Headers padrão POSIX freestanding (errno.h, fcntl.h, mqueue.h, sys/mman.h, time.h, sched.h, unistd.h, pthread.h, semaphore.h)
@@ -50,9 +50,9 @@ jana-rtos/
 ├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH, LAPIC MMIO), GDT/TSS64 graváveis por núcleo, IDT + syscall int 0x80 & transição Ring 3 iretq (isr.S/idt.c), HAL WP/NXE/SMEP/SMAP/HLT e SMP LAPIC
 ├── drivers/                        # Drivers vUART, PCI IVSHMEM e partições isoladas Ring 3 VT-d (ring3_eth.c, ring3_vtd_io.c, ring3_nvme.c)
 ├── ide/                            # JANA Studio (M6..M9): IDE Python stdlib + UI offline HTML/JS + bridges nativas + qemu_live.py + sdk_builder.py (zero TCB Ring 0)
-├── sdk/                            # SDK Freestanding Ring 3 (M9..M10): libjana-posix.a, jana_slot.ld.in, 3 exemplos e 2 fault_probes #PF
-├── tests/                          # Testes host + gcov/MC-DC + JANA Studio + release readiness + QEMU Live E2E + SDK pipeline + M10 #PF/GDB + M11 DO-330/SBOM
-├── scripts/                        # Setup WSL2, validador ACRN XML, pre-flight deploy, manifesto público, SBOM CycloneDX 1.5 (build_sbom.py), qemu_live_runner.py e pipeline (build_and_verify.py, wp_tool.py)
+├── sdk/                            # SDK Freestanding Ring 3 (M9..M12): libjana-posix.a, jana_slot.ld.in, 4 exemplos (incl. wcet_jitter_bench) e 2 fault_probes #PF
+├── tests/                          # Testes host + gcov/MC-DC + JANA Studio + release readiness + QEMU Live E2E + SDK pipeline + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET
+├── scripts/                        # Setup WSL2, validador ACRN XML, pre-flight deploy, auditoria board/XML Day 1 (acrn_board_audit.py), stress CAST-32A (hil_cast32a_stress.py), manifesto público, SBOM CycloneDX 1.5 (build_sbom.py), qemu_live_runner.py e pipeline (build_and_verify.py, wp_tool.py)
 ├── Makefile                        # Alvos padronizados de build, provas formais e análise estática
 ├── Dockerfile                      # Ambiente reprodutível com todo o toolchain de verificação
 └── certification/                  # [RESTRITO / PROPRIETÁRIO] Pacote de Certificação DO-178C / DO-333 para clientes
@@ -92,6 +92,9 @@ make isolation-test
 make sbom
 make tql5-qual
 make m11-test
+make hil-audit
+make hil-stress
+make m12-test
 make studio-test
 make studio
 make release-check

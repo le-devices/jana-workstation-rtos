@@ -203,7 +203,7 @@ def build_and_sign_app(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build libjana-posix.a and Ring 3 ELF64 SDK apps")
-    parser.add_argument("--app", default=None, help="Sample app name (pid_controller, ivshmem_telemetry, mq_worker)")
+    parser.add_argument("--app", default=None, help="Sample app name (pid_controller, ivshmem_telemetry, mq_worker, wcet_jitter_bench)")
     parser.add_argument("--src", default=None, help="Custom app C source file")
     parser.add_argument("--slot", type=int, default=0, help="Target static slot (0..3)")
     parser.add_argument("--all", action="store_true", help="Build libjana-posix.a and all SDK sample apps")

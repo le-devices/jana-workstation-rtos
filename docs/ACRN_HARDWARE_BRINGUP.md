@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Guia de Bring-Up em Hardware Intel x86_64 e ACRN Hypervisor — JANA RTOS Workstation
 
-Este guia documenta a implantação física do **JANA RTOS Workstation v1.0.0** como **Pre-launched Real-Time VM (`RTVM`)** sobre o **ACRN Hypervisor (Hybrid Scenario)** em conjunto com uma **Service VM Linux Workstation**.
+Este guia documenta a implantação física do **JANA RTOS Workstation** (`v1.5.0`) como **Pre-launched Real-Time VM (`RTVM`)** sobre o **ACRN Hypervisor (Hybrid Scenario)** em conjunto com uma **Service VM Linux Workstation**.
 
 ---
 
@@ -90,3 +90,45 @@ O validador verifica:
 - [ ] **Deploy em Slot Estático (`HLR-SHELL-003`/`005`):** Confirmar negação de `app install` em `OPERATIONAL`, instalação assinada em `MAINTENANCE` e `scrub_zero=OK` após `app uninstall`.
 - [ ] **Resiliência à Falha do Linux (`HLR-IO-003`):** Congelar/reiniciar a Service VM Linux e confirmar transição `ONLINE -> LOST -> SAFE_DEGRADED` no Health Monitor sem interromper o *Major Frame* TSP (e continuidade TX/RX se `ring3_eth.c` VT-d estiver habilitado).
 - [ ] **Evidência WCET em Alvo Real:** Coletar medições físicas de tempo de execução (*High-Water Mark*) para complementar a análise estática em `certification/docs/06-wcet-analysis.md`.
+
+---
+
+## 6. Kit "Day 1" HIL — Auditoria de Placa Intel/ACRN, Benchmark WCET/Jitter e Estresse CAST-32A (Milestone 12)
+
+### 6.1 Auditoria de Prontidão de Placa & Diff XML (`scripts/acrn_board_audit.py`)
+No primeiro boot Linux da placa-mãe Intel alvo (ou offline com o `board.xml` extraído pelo ACRN Board Inspector), execute:
+
+```bash
+# Probe read-only direto na máquina Intel alvo (gera JSON + Markdown + diff unificado para Scenario XML)
+python3 scripts/acrn_board_audit.py --local-probe --strict \
+  --out-json build/hil/board_audit.json --out-md build/hil/board_audit.md
+
+# Ou usando o XML gerado pelo ACRN Board Inspector:
+python3 scripts/acrn_board_audit.py --board-xml /caminho/para/board.xml --strict \
+  --out-json build/hil/board_audit.json --out-md build/hil/board_audit.md
+```
+
+A auditoria valida automaticamente:
+- **VT-x / EPT / x2APIC**, **VT-d / DMAR / grupos IOMMU**, **Intel RDT / CAT (`CLOS`)**, **P-state/C-state/SMT** (`HWP=off`, `Turbo=off`, `SMT=off`, `max_cstate <= C1E`, `PACKAGE_CSTATE_LIMIT=C0`), topologia de núcleos físicos (`>= 4`) e inventário de **BDFs PCIe** mantendo o **SSD/NVMe principal na Service VM Linux** (adicione `--vtd-optional` apenas para validar o perfil opcional de passthrough VT-d);
+- Gera automaticamente máscaras `CLOS_MASK` disjuntas ajustadas à largura real de cache L3 da CPU e um *unified diff* contra `configs/acrn/hybrid_scenario_reference.xml` (validado via `scripts/validate_acrn_xml.py`).
+
+### 6.2 Benchmark Ring 3 WCET & Jitter (`sdk/examples/wcet_jitter_bench/main.c`)
+O 4º aplicativo oficial do SDK (`libjana-posix.a`, zero *heap*, zero FPU/SSE) mede `RDTSC` min/avg/max de carga determinística e jitter de preempção/yield entre *quanta*, publicando métricas exatas de 44 bits no `rt_timeline` (`trace`, prefixo `0x5743`):
+
+```bash
+python3 scripts/jana_app_build.py --app wcet_jitter_bench --slot 0
+```
+
+### 6.3 Harness de Estresse CAST-32A / AMC 20-193 (`scripts/hil_cast32a_stress.py`)
+Valida ausência de interferência da *Service VM* Linux (carga de CPU + *thrashing* de memória/LLC em strides de 64 B + rajadas IVSHMEM) reportando latência `p50`/`p95`/`p99`/`max` e telemetria `RDTSC`:
+
+```bash
+# Validação offline ponta a ponta contra QEMU Live (hoje):
+make hil-stress
+
+# Execução Day 1 na Service VM Linux sobre hardware físico Intel + ACRN:
+python3 scripts/hil_cast32a_stress.py --target acrn-hw --uio-dev /dev/uio0 \
+  --stress-cpus 0,1 --cpu-workers 2 --mem-mb 32 --samples 200 \
+  --max-interference-ratio 1.25 \
+  --out-json build/hil/cast32a_hw.json --out-md build/hil/cast32a_hw.md
+```

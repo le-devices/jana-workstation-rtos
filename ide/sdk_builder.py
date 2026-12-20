@@ -29,6 +29,7 @@ EXAMPLE_DESCRIPTIONS = {
     "pid_controller": "Fixed-point Q16.16 PID control loop (zero heap, zero FPU/SSE)",
     "ivshmem_telemetry": "Real-time telemetry producer using CLOCK_MONOTONIC, slot ID & RDTSC",
     "mq_worker": "Static zero-heap message-queue producer/consumer with checksum verification",
+    "wcet_jitter_bench": "Deterministic RDTSC WCET (min/max/avg) & preemption jitter benchmark (zero heap/FPU)",
 }
 
 FORBIDDEN_HEAP_RE = re.compile(r"\b(malloc|calloc|realloc|free|sbrk|alloca)\s*\(")

@@ -39,7 +39,7 @@ class TestSdkPipeline(unittest.TestCase):
     def test_01_build_libjana_posix_and_all_examples(self) -> None:
         listing = sdk_builder.list_sdk_examples()
         names = [e["name"] for e in listing["examples"]]
-        self.assertEqual(names, ["ivshmem_telemetry", "mq_worker", "pid_controller"])
+        self.assertEqual(names, ["ivshmem_telemetry", "mq_worker", "pid_controller", "wcet_jitter_bench"])
         for app_name in names:
             res = sdk_builder.build_sdk_app(app_name=app_name, slot_id=0, run_static_check=True)
             self.assertTrue(res["ok"], msg=json.dumps(res, indent=2))
@@ -108,7 +108,7 @@ class TestSdkPipeline(unittest.TestCase):
         try:
             ex = _http_json(f"{base}/api/sdk/examples")
             self.assertTrue(ex["ok"])
-            self.assertEqual(len(ex["examples"]), 3)
+            self.assertEqual(len(ex["examples"]), 4)
 
             bld = _http_json(f"{base}/api/sdk/build", method="POST", payload={"app": "pid_controller", "slot_id": 0})
             self.assertTrue(bld["ok"])
