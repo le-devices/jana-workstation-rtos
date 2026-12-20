@@ -535,6 +535,32 @@ def get_live_timeline(timeout_s: float = 5.0) -> dict[str, Any]:
     }
 
 
+def capture_live_vuart_bundle(timeout_s: float = 5.0) -> dict[str, Any]:
+    """Atomically sample status, hm, and trace from live QEMU under _LOCK."""
+    with _LOCK:
+        live_status = get_qemu_live_status()
+        if not live_status.get("running") or _STATE.get("sock") is None:
+            return {
+                "ok": True,
+                "running": False,
+                "live_status": live_status,
+                "status_res": None,
+                "hm_res": None,
+                "timeline_res": None,
+            }
+        status_res = send_vuart_command("status", timeout_s=timeout_s)
+        hm_res = send_vuart_command("hm", timeout_s=timeout_s)
+        timeline_res = get_live_timeline(timeout_s=timeout_s)
+        return {
+            "ok": True,
+            "running": True,
+            "live_status": live_status,
+            "status_res": status_res,
+            "hm_res": hm_res,
+            "timeline_res": timeline_res,
+        }
+
+
 def deploy_elf_to_live_qemu(
     slot_id: int = 0,
     app_name: str = "live_app",
@@ -558,18 +584,35 @@ def deploy_elf_to_live_qemu(
         start = send_vuart_command(f"app start {slot_id}")
         time.sleep(max(0.1, float(run_seconds)))
         status_live = send_vuart_command("status")
+        hm_live = send_vuart_command("hm")
         tl_res = get_live_timeline()
         stop = send_vuart_command(f"app stop {slot_id}")
         uninst = send_vuart_command(f"app uninstall {slot_id}")
         mode_op = send_vuart_command("mode op")
 
         m = status_live.get("metrics") or {}
+        slots_live = status_live.get("slots") or []
+        target_slot = next((s for s in slots_live if s.get("id") == int(slot_id)), None)
+        if target_slot is not None:
+            target_steps = int(target_slot.get("steps", 0))
+            target_faults = int(target_slot.get("faults", 0))
+            target_faulted = int(target_slot.get("faulted", 0))
+        elif int(slot_id) == 0:
+            target_steps = int(m.get("slot0_steps", 0))
+            target_faults = int(m.get("slot0_faults", 0))
+            target_faulted = 0
+        else:
+            target_steps = 0
+            target_faults = 0
+            target_faulted = 0
+
         passed = (
             "denied in OPERATIONAL" in op_deny["output"]
             and "MAINTENANCE" in mode_maint["output"]
             and "slot_pml4_loaded=OK" in inst["output"]
-            and m.get("slot0_steps", 0) >= 1
-            and m.get("slot0_faults", 0) == 0
+            and target_steps >= 1
+            and target_faults == 0
+            and target_faulted == 0
             and "slot_hw_scrubbed=OK" in uninst["output"]
             and "OPERATIONAL" in mode_op["output"]
         )
@@ -579,6 +622,9 @@ def deploy_elf_to_live_qemu(
             "slot_id": slot_id,
             "signed_image": sig_meta,
             "live_metrics": m,
+            "slot_metrics": target_slot or {},
+            "slots": slots_live,
+            "hm_output": hm_live["output"],
             "timeline": tl_res["entries"],
             "steps": {
                 "op_deny": op_deny["output"],
@@ -586,6 +632,7 @@ def deploy_elf_to_live_qemu(
                 "install": inst["output"],
                 "start": start["output"],
                 "status_live": status_live["output"],
+                "hm_live": hm_live["output"],
                 "trace_timeline": tl_res["raw"],
                 "stop": stop["output"],
                 "uninstall": uninst["output"],

@@ -1177,11 +1177,13 @@ document.getElementById("btn-ql-start").onclick = async () => {
   renderQemuLiveStatus(st);
   document.getElementById("ql-transcript").textContent = st.boot_log || "";
   document.getElementById("ql-out").textContent = JSON.stringify(st, null, 2);
+  refreshLiveTelemetryBoard().catch(() => {});
 };
 document.getElementById("btn-ql-stop").onclick = async () => {
   const st = await apiPost("/api/qemu/live/stop", {});
   renderQemuLiveStatus(st);
   document.getElementById("ql-out").textContent = JSON.stringify(st, null, 2);
+  refreshLiveTelemetryBoard().catch(() => {});
 };
 document.getElementById("btn-ql-send").onclick = async () => {
   const inp = document.getElementById("ql-cmd-input");
@@ -1237,6 +1239,11 @@ document.getElementById("btn-sdk-oneclick").onclick = async () => {
   document.getElementById("sdk-out").textContent = `Running 1-click pipeline for ${app} on slot ${slotId} (Build -> Check -> Sign -> Live QEMU -> RDTSC)...`;
   const res = await apiPost("/api/sdk/one-click", { app, slot_id: slotId, keep_qemu_running: true });
   renderSdkTimeline(res.timeline || []);
+  if (res.telemetry) {
+    renderSlotTelemetryBoard(res.telemetry);
+  } else if (res.rdtsc_stats || res.rdtsc_svg) {
+    renderRdtscVisualizer(res.rdtsc_stats, res.rdtsc_svg, res.timeline || []);
+  }
   document.getElementById("sdk-out").textContent = JSON.stringify(res, null, 2);
 };
 
@@ -1245,6 +1252,7 @@ document.getElementById("btn-sdk-isolation").onclick = async () => {
   document.getElementById("sdk-out").textContent = `Running live multi-slot #PF isolation proof (Slot 0 pid_controller + Slot 1 ${probe})...`;
   const res = await apiPost("/api/sdk/isolation-proof", { probe, keep_qemu_running: true });
   document.getElementById("sdk-out").textContent = JSON.stringify(res, null, 2);
+  refreshLiveTelemetryBoard().catch(() => {});
 };
 
 document.getElementById("btn-sdk-custom-run").onclick = async () => {
@@ -1258,7 +1266,328 @@ document.getElementById("btn-sdk-custom-run").onclick = async () => {
     keep_qemu_running: true,
   });
   renderSdkTimeline(res.timeline || []);
+  if (res.telemetry) {
+    renderSlotTelemetryBoard(res.telemetry);
+  } else if (res.rdtsc_stats || res.rdtsc_svg) {
+    renderRdtscVisualizer(res.rdtsc_stats, res.rdtsc_svg, res.timeline || []);
+  }
   document.getElementById("sdk-out").textContent = JSON.stringify(res, null, 2);
+};
+
+/* ---------- M14: JANA Studio v4 (Ring 3 App Wizard, RDTSC Jitter SVG, Multi-Slot 0..3 Board, Session Report) ---------- */
+let telemPollTimer = null;
+let telemPollInFlight = false;
+
+function setWizardBanner(msg, ok = null) {
+  const el = document.getElementById("wiz-status-banner");
+  if (!el) return;
+  el.className = "status-banner mt-sm" + (ok === true ? " status-ok" : ok === false ? " status-err" : "");
+  el.textContent = msg;
+}
+
+function getWizardFormValues() {
+  return {
+    app_name: (document.getElementById("wiz-app-name").value || "my_rt_app").trim(),
+    template: document.getElementById("wiz-template").value || "periodic_heartbeat",
+    slot_id: Number(document.getElementById("wiz-slot-id").value || 0),
+    hb_tag: (document.getElementById("wiz-hb-tag").value || "").trim() || null,
+    run_lint: Boolean(document.getElementById("wiz-run-lint").checked),
+  };
+}
+
+function loadVirtualSourceIntoEditor(virtualPath, sourceCode) {
+  currentFile = virtualPath;
+  currentContent = sourceCode || "";
+  savedContent = "";
+  currentLang = "c";
+  setDirty(true);
+  hideAutocomplete();
+  document.getElementById("editor-hover-box").style.display = "none";
+  document.getElementById("editor-title").textContent = `${virtualPath} (unsaved wizard buffer)`;
+  document.getElementById("editor-lang").textContent = "c (wizard Ring 3)";
+  document.getElementById("code-editor").value = currentContent;
+  document.getElementById("code-container").classList.add("editing");
+  document.getElementById("btn-toggle-edit").textContent = "View Highlighted";
+  document.getElementById("code-highlight").innerHTML = highlightCode(currentContent, "c", null);
+  updateCursorLabel();
+}
+
+function renderRdtscVisualizer(stats, svgHtml, entries) {
+  const st = stats || {};
+  const setTxt = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(v ?? 0);
+  };
+  setTxt("kpi-rdtsc-count", st.count ?? 0);
+  setTxt("kpi-rdtsc-min", st.min_cycles ?? 0);
+  setTxt("kpi-rdtsc-avg", st.avg_cycles ?? 0);
+  setTxt("kpi-rdtsc-p50", st.p50_cycles ?? 0);
+  setTxt("kpi-rdtsc-p99", st.p99_cycles ?? 0);
+  setTxt("kpi-rdtsc-max", st.max_cycles ?? 0);
+  setTxt("kpi-rdtsc-jitter", st.jitter_cycles ?? 0);
+
+  const svgBox = document.getElementById("rdtsc-jitter-svg");
+  if (svgBox && typeof svgHtml === "string") {
+    svgBox.innerHTML = svgHtml;
+  }
+  if (Array.isArray(entries)) {
+    renderSdkTimeline(entries);
+  }
+}
+
+function renderSlotTelemetryBoard(snap) {
+  if (!snap) return;
+  const grid = document.getElementById("slot-board-grid");
+  const banner = document.getElementById("telem-global-banner");
+  const hmBadge = document.getElementById("telem-hm-global");
+  const hm = snap.hm || {};
+  const lm = snap.live_metrics || {};
+  const q = snap.qemu || {};
+
+  if (hmBadge) {
+    hmBadge.textContent = `HM: ${hm.hb_state_name || "OFFLINE"} | safe_mode=${hm.safe_mode ? "ON" : "OFF"}`;
+    hmBadge.className = "tag " + (!snap.running ? "" : hm.safe_mode ? "cert" : "pub");
+  }
+  if (banner) {
+    if (snap.running) {
+      banner.className = "status-banner mb-sm status-ok";
+      banner.textContent =
+        `QEMU LIVE RUNNING (SMP=${q.smp ?? 2}, online=${lm.smp_online ?? "-"}, ap1_ticks=${lm.ap1_ticks ?? "-"}, ` +
+        `ivshmem=${lm.ivshmem || "OFF"}) · Captured ${snap.captured_at_utc || ""}`;
+    } else {
+      banner.className = "status-banner mb-sm";
+      banner.textContent = "QEMU Live stopped — start QEMU Live or run a Ring 3 app (1-Click / Wizard) to stream Slots 0..3.";
+    }
+  }
+
+  if (grid) {
+    const slots = snap.slots || [];
+    grid.innerHTML = slots
+      .map((s) => {
+        const faultCls = s.faulted ? "slot-faulted" : "";
+        const stTagCls = s.faulted ? "cert" : s.state_name === "RUNNING" ? "running" : s.state_name === "INSTALLED" ? "brk" : "";
+        const hmCls = s.hm_state_name === "HEALTHY" ? "pub" : s.hm_state_name === "OFFLINE" ? "" : "cert";
+        const tagBadge = s.hb_tag ? ` <span class="tag boost">${escapeHtml(s.hb_tag)}</span>` : "";
+        const faultFlagBadge = s.faulted ? '<span class="tag cert">FAULTED</span>' : '<span class="tag pub">OK</span>';
+        return (
+          `<div class="slot-card ${faultCls}" id="slot-card-${s.slot_id}" style="border-top-color:${escapeHtml(s.color || "#38bdf8")}">` +
+          `<div class="slot-card-hdr">` +
+          `<span><span class="slot-dot" style="background:${escapeHtml(s.color || "#38bdf8")}"></span><strong>Slot ${s.slot_id}</strong></span>` +
+          `<span class="tag ${stTagCls}">${escapeHtml(s.state_name || "EMPTY")}</span>` +
+          `</div>` +
+          `<div class="slot-kv-grid">` +
+          `<div class="slot-kv"><span>steps</span><strong>${s.steps}</strong></div>` +
+          `<div class="slot-kv"><span>yields</span><strong>${s.yields}</strong></div>` +
+          `<div class="slot-kv"><span>preempts</span><strong>${s.preempts}</strong></div>` +
+          `<div class="slot-kv"><span>faults</span><strong>${s.faults}</strong></div>` +
+          `<div class="slot-kv"><span>faulted</span>${faultFlagBadge}</div>` +
+          `<div class="slot-kv"><span>exited</span><strong>${s.exited ? "YES" : "NO"}</strong></div>` +
+          `</div>` +
+          `<div class="slot-hb-line" title="Heartbeat word">hb=${escapeHtml(s.hb || "0x0")}${tagBadge}</div>` +
+          `<div class="slot-hm-line">` +
+          `<span>Health Monitor</span>` +
+          `<span class="tag ${hmCls}">${escapeHtml(s.hm_state_name || "OFFLINE")} (f=${s.hm_faults ?? 0})</span>` +
+          `</div>` +
+          `</div>`
+        );
+      })
+      .join("");
+  }
+
+  renderRdtscVisualizer(snap.rdtsc_stats, snap.rdtsc_svg, snap.timeline);
+  if (snap.qemu) {
+    renderQemuLiveStatus(snap.qemu);
+  }
+}
+
+async function refreshLiveTelemetryBoard() {
+  const snap = await apiGet("/api/qemu/live/telemetry");
+  renderSlotTelemetryBoard(snap);
+  return snap;
+}
+
+document.getElementById("btn-wiz-generate").onclick = async () => {
+  const cfg = getWizardFormValues();
+  setWizardBanner(`Generating ${cfg.app_name} (${cfg.template}) and checking MISRA + clang-tidy...`);
+  try {
+    const res = await apiPost("/api/studio/wizard/generate", {
+      ...cfg,
+      save_to_disk: false,
+    });
+    const lintOk = !res.lint || res.lint.ok;
+    setWizardBanner(
+      `Generated ${res.virtual_path} (in-memory, saved_to_disk=false) | MISRA+clang-tidy=${lintOk ? "PASS" : "FAIL"} | hb_prefix=${res.hb_prefix_hex}`,
+      lintOk
+    );
+    document.getElementById("wiz-out").textContent =
+      `// ${res.virtual_path} (in-memory preview; sdk/examples/ untouched)\n` +
+      `// lint: ${JSON.stringify(res.lint)}\n\n` +
+      (res.source_code || "");
+  } catch (err) {
+    setWizardBanner(`Wizard error: ${err.message}`, false);
+  }
+};
+
+document.getElementById("btn-wiz-load-editor").onclick = async () => {
+  const cfg = getWizardFormValues();
+  setWizardBanner(`Generating ${cfg.app_name} (${cfg.template}) for SDD Editor...`);
+  try {
+    const res = await apiPost("/api/studio/wizard/generate", {
+      ...cfg,
+      save_to_disk: false,
+    });
+    loadVirtualSourceIntoEditor(res.virtual_path, res.source_code);
+    const sdkSlotInp = document.getElementById("sdk-slot-id");
+    if (sdkSlotInp) sdkSlotInp.value = String(res.slot_id);
+    const lintOk = !res.lint || res.lint.ok;
+    setWizardBanner(
+      `Loaded ${res.virtual_path} into SDD Editor (unsaved buffer; sdk/examples/ untouched) | lint=${lintOk ? "PASS" : "FAIL"}`,
+      lintOk
+    );
+    document.getElementById("wiz-out").textContent = JSON.stringify(
+      {
+        app_name: res.app_name,
+        template: res.template,
+        slot_id: res.slot_id,
+        virtual_path: res.virtual_path,
+        saved_to_disk: res.saved_to_disk,
+        hb_prefix_hex: res.hb_prefix_hex,
+        lint: res.lint,
+      },
+      null,
+      2
+    );
+    switchTab("sdd");
+  } catch (err) {
+    setWizardBanner(`Wizard load error: ${err.message}`, false);
+  }
+};
+
+document.getElementById("btn-wiz-run").onclick = async () => {
+  const cfg = getWizardFormValues();
+  setWizardBanner(`1-Click Wizard running ${cfg.app_name} (${cfg.template}) on Slot ${cfg.slot_id} in Live QEMU...`);
+  document.getElementById("wiz-out").textContent =
+    `Generating -> MISRA/clang-tidy Lint -> Build -> Sign -> Live QEMU Slot ${cfg.slot_id} -> RDTSC Jitter...`;
+  try {
+    const res = await apiPost("/api/studio/wizard/run", {
+      ...cfg,
+      keep_qemu_running: true,
+    });
+    if (res.telemetry) {
+      renderSlotTelemetryBoard(res.telemetry);
+    }
+    const passed = Boolean(res.passed);
+    setWizardBanner(
+      `Wizard 1-Click ${passed ? "PASS" : "FAIL"} | app=${res.app_name} | slot=${res.slot_id} | ` +
+      `saved_to_disk=${res.saved_to_disk} | samples=${(res.rdtsc_stats || {}).count ?? 0} | jitter=${(res.rdtsc_stats || {}).jitter_cycles ?? 0} cyc`,
+      passed
+    );
+    document.getElementById("wiz-out").textContent = JSON.stringify(
+      {
+        ok: res.ok,
+        passed: res.passed,
+        app_name: res.app_name,
+        template: res.template,
+        slot_id: res.slot_id,
+        saved_to_disk: res.saved_to_disk,
+        lint: res.lint,
+        slot_metrics: res.slot_metrics,
+        rdtsc_stats: res.rdtsc_stats,
+      },
+      null,
+      2
+    );
+  } catch (err) {
+    setWizardBanner(`Wizard run error: ${err.message}`, false);
+    document.getElementById("wiz-out").textContent = `Error: ${err.message}`;
+  }
+};
+
+document.getElementById("btn-rdtsc-refresh").onclick = () => {
+  refreshLiveTelemetryBoard().catch((err) => {
+    setWizardBanner(`RDTSC refresh error: ${err.message}`, false);
+  });
+};
+
+document.getElementById("btn-telem-refresh").onclick = () => {
+  refreshLiveTelemetryBoard().catch((err) => {
+    const b = document.getElementById("telem-global-banner");
+    if (b) {
+      b.className = "status-banner mb-sm status-err";
+      b.textContent = `Telemetry refresh error: ${err.message}`;
+    }
+  });
+};
+
+function stopTelemetryAutoPoll() {
+  if (telemPollTimer) {
+    clearTimeout(telemPollTimer);
+    telemPollTimer = null;
+  }
+}
+
+function scheduleTelemetryAutoPoll() {
+  stopTelemetryAutoPoll();
+  const chk = document.getElementById("chk-telem-poll");
+  if (!chk || !chk.checked) return;
+  telemPollTimer = setTimeout(async () => {
+    telemPollTimer = null;
+    if (!chk.checked) return;
+    if (!telemPollInFlight) {
+      telemPollInFlight = true;
+      try {
+        await refreshLiveTelemetryBoard();
+      } catch (_) {
+        // Keep auto-poll alive on transient errors
+      } finally {
+        telemPollInFlight = false;
+      }
+    }
+    if (chk.checked) scheduleTelemetryAutoPoll();
+  }, 1500);
+}
+
+document.getElementById("chk-telem-poll").addEventListener("change", (e) => {
+  stopTelemetryAutoPoll();
+  if (e.target.checked) {
+    if (!telemPollInFlight) {
+      telemPollInFlight = true;
+      refreshLiveTelemetryBoard()
+        .catch(() => {})
+        .finally(() => {
+          telemPollInFlight = false;
+          if (e.target.checked) scheduleTelemetryAutoPoll();
+        });
+    } else {
+      scheduleTelemetryAutoPoll();
+    }
+  }
+});
+
+document.getElementById("btn-export-session-report").onclick = async () => {
+  const preview = document.getElementById("session-report-preview");
+  try {
+    const report = await apiGet("/api/studio/session-report?include_svg=0");
+    const jsonText = JSON.stringify(report, null, 2);
+    if (preview) {
+      preview.style.display = "block";
+      preview.textContent = jsonText;
+    }
+    const blob = new Blob([jsonText + "\n"], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `jana-studio-session-report-${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    if (preview) {
+      preview.style.display = "block";
+      preview.textContent = `Export error: ${err.message}`;
+    }
+  }
 };
 
 /* ---------- TAB 6: LIVE DEBUGGER v3 (EXEC CONTROL, THREADS, QUEUES, WATCHPOINTS, SSE) ---------- */
@@ -2037,3 +2366,4 @@ loadProject();
 loadAcrnProfiles(0);
 loadTspAndViews();
 runShell("status");
+refreshLiveTelemetryBoard().catch(() => {});

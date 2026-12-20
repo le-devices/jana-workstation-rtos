@@ -24,7 +24,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from ide import IDE_ROOT  # noqa: E402
-from ide import acrn_assistant, codegen, debug_engine, deploy_flow, qemu_live, sdk_builder, sdd_lsp, tsp_tools, verification_panel  # noqa: E402
+from ide import acrn_assistant, codegen, debug_engine, deploy_flow, qemu_live, sdk_builder, sdd_lsp, studio_v4, tsp_tools, verification_panel  # noqa: E402
 
 WEB_DIR = IDE_ROOT / "web"
 
@@ -35,12 +35,19 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         del format, args
 
-    def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
+    def _send_json(
+        self,
+        payload: dict[str, Any],
+        status: int = 200,
+        download_filename: str | None = None,
+    ) -> None:
         body = json.dumps(payload, indent=2).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if download_filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{download_filename}"')
         self.end_headers()
         self.wfile.write(body)
 
@@ -106,7 +113,24 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
             elif route == "/api/qemu/live/status":
                 self._send_json(qemu_live.get_qemu_live_status())
             elif route == "/api/qemu/live/timeline":
-                self._send_json(qemu_live.get_live_timeline())
+                tl = qemu_live.get_live_timeline()
+                tl_stats = studio_v4.compute_rdtsc_stats(tl.get("entries", []))
+                tl["stats"] = tl_stats
+                tl["svg"] = studio_v4.render_rdtsc_jitter_svg(tl.get("entries", []), stats=tl_stats)
+                self._send_json(tl)
+            elif route == "/api/qemu/live/telemetry":
+                self._send_json(studio_v4.get_live_telemetry_board())
+            elif route == "/api/studio/wizard/templates":
+                self._send_json(studio_v4.list_wizard_templates())
+            elif route == "/api/studio/session-report":
+                note = (qs.get("note") or [""])[0]
+                include_svg = (qs.get("include_svg") or ["0"])[0] == "1"
+                download = (qs.get("download") or ["0"])[0] == "1"
+                report = studio_v4.build_session_report(session_note=note, include_svg=include_svg)
+                self._send_json(
+                    report,
+                    download_filename="jana-studio-session-report.json" if download else None,
+                )
             elif route == "/api/sdk/examples":
                 self._send_json(sdk_builder.list_sdk_examples())
             elif route == "/api/debug/state":
@@ -419,31 +443,119 @@ class JanaStudioHandler(http.server.BaseHTTPRequestHandler):
                     )
                 )
             elif route == "/api/sdk/one-click":
+                oc_res = sdk_builder.run_one_click_pipeline(
+                    app_name=str(body.get("app", "pid_controller")),
+                    slot_id=int(body.get("slot_id", 0)),
+                    run_seconds=float(body.get("run_seconds", 0.3)),
+                    keep_qemu_running=bool(body.get("keep_qemu_running", True)),
+                )
+                if oc_res.get("ok"):
+                    dep = oc_res.get("deploy") or {}
+                    snap = studio_v4.build_telemetry_snapshot(
+                        running=True,
+                        status_res={
+                            "metrics": dep.get("live_metrics") or {},
+                            "slots": dep.get("slots") or [],
+                            "output": (dep.get("steps") or {}).get("status_live", ""),
+                        },
+                        hm_res={"output": dep.get("hm_output", "")},
+                        timeline_res={"entries": oc_res.get("timeline") or []},
+                        live_status=qemu_live.get_qemu_live_status(),
+                    )
+                    oc_res["rdtsc_stats"] = snap["rdtsc_stats"]
+                    oc_res["rdtsc_svg"] = snap["rdtsc_svg"]
+                    oc_res["telemetry"] = snap
+                    studio_v4.record_session_run(
+                        kind="sdk_one_click",
+                        app_name=str(oc_res.get("app_name", "pid_controller")),
+                        slot_id=int(oc_res.get("slot_id", 0)),
+                        passed=bool(oc_res.get("passed", False)),
+                        telemetry_snapshot=snap,
+                    )
+                self._send_json(oc_res)
+            elif route == "/api/sdk/isolation-proof":
+                iso_res = sdk_builder.run_multi_slot_isolation_proof(
+                    probe=str(body.get("probe", "sibling_invasion")),
+                    keep_qemu_running=bool(body.get("keep_qemu_running", False)),
+                )
+                if iso_res.get("ok"):
+                    studio_v4.record_session_run(
+                        kind="isolation_proof",
+                        app_name=str(iso_res.get("probe", "sibling_invasion")),
+                        slot_id=1,
+                        passed=bool(iso_res.get("passed", False)),
+                    )
+                self._send_json(iso_res)
+            elif route == "/api/sdk/custom-run":
+                cust_res = sdk_builder.run_custom_app_in_qemu(
+                    app_name=str(body.get("app_name", "custom_app")),
+                    source_code=str(body.get("source_code", "")),
+                    slot_id=int(body.get("slot_id", 0)),
+                    run_seconds=float(body.get("run_seconds", 0.25)),
+                    keep_qemu_running=bool(body.get("keep_qemu_running", False)),
+                )
+                if cust_res.get("ok"):
+                    dep = cust_res.get("deploy") or {}
+                    snap = studio_v4.build_telemetry_snapshot(
+                        running=True,
+                        status_res={
+                            "metrics": dep.get("live_metrics") or {},
+                            "slots": dep.get("slots") or [],
+                            "output": (dep.get("steps") or {}).get("status_live", ""),
+                        },
+                        hm_res={"output": dep.get("hm_output", "")},
+                        timeline_res={"entries": cust_res.get("timeline") or []},
+                        live_status=qemu_live.get_qemu_live_status(),
+                    )
+                    cust_res["rdtsc_stats"] = snap["rdtsc_stats"]
+                    cust_res["rdtsc_svg"] = snap["rdtsc_svg"]
+                    cust_res["telemetry"] = snap
+                    studio_v4.record_session_run(
+                        kind="custom_run",
+                        app_name=str(cust_res.get("app_name", "custom_app")),
+                        slot_id=int(cust_res.get("slot_id", 0)),
+                        passed=bool(cust_res.get("passed", False)),
+                        telemetry_snapshot=snap,
+                    )
+                self._send_json(cust_res)
+            elif route == "/api/studio/wizard/generate":
                 self._send_json(
-                    sdk_builder.run_one_click_pipeline(
-                        app_name=str(body.get("app", "pid_controller")),
+                    studio_v4.generate_ring3_app_template(
+                        app_name=str(body.get("app_name", "my_rt_app")),
+                        template=str(body.get("template", "periodic_heartbeat")),
                         slot_id=int(body.get("slot_id", 0)),
+                        hb_tag=body.get("hb_tag"),
+                        save_to_disk=bool(body.get("save_to_disk", False)),
+                        overwrite=bool(body.get("overwrite", False)),
+                        run_lint=bool(body.get("run_lint", False)),
+                    )
+                )
+            elif route == "/api/studio/wizard/lint":
+                self._send_json(
+                    studio_v4.lint_ring3_source(
+                        source_code=str(body.get("source_code", "")),
+                        app_name=str(body.get("app_name", "wizard_app")),
+                    )
+                )
+            elif route == "/api/studio/wizard/run":
+                self._send_json(
+                    studio_v4.run_wizard_app_in_qemu(
+                        app_name=str(body.get("app_name", "my_rt_app")),
+                        template=str(body.get("template", "periodic_heartbeat")),
+                        slot_id=int(body.get("slot_id", 0)),
+                        hb_tag=body.get("hb_tag"),
+                        source_code=body.get("source_code"),
                         run_seconds=float(body.get("run_seconds", 0.3)),
                         keep_qemu_running=bool(body.get("keep_qemu_running", True)),
+                        run_lint=bool(body.get("run_lint", True)),
                     )
                 )
-            elif route == "/api/sdk/isolation-proof":
-                self._send_json(
-                    sdk_builder.run_multi_slot_isolation_proof(
-                        probe=str(body.get("probe", "sibling_invasion")),
-                        keep_qemu_running=bool(body.get("keep_qemu_running", False)),
-                    )
+            elif route == "/api/studio/session-report":
+                report = studio_v4.build_session_report(
+                    session_note=str(body.get("session_note", "")),
+                    include_svg=bool(body.get("include_svg", False)),
                 )
-            elif route == "/api/sdk/custom-run":
-                self._send_json(
-                    sdk_builder.run_custom_app_in_qemu(
-                        app_name=str(body.get("app_name", "custom_app")),
-                        source_code=str(body.get("source_code", "")),
-                        slot_id=int(body.get("slot_id", 0)),
-                        run_seconds=float(body.get("run_seconds", 0.25)),
-                        keep_qemu_running=bool(body.get("keep_qemu_running", False)),
-                    )
-                )
+                self._send_json(report)
             elif route == "/api/debug/attach-qemu-live":
                 st = qemu_live.get_qemu_live_status()
                 if not st.get("running"):

@@ -763,6 +763,20 @@ def stage_m13_security_sdk_lint(log: list[str]) -> str | None:
     return None
 
 
+def stage_m14_studio_v4(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6n/6] JANA Studio v4: Ring 3 App Wizard, Live RDTSC Jitter SVG & Multi-Slot 0..3 Board (M14) ===")
+    m14_test = REPO_ROOT / "tests" / "test_m14_studio_v4.py"
+    if not m14_test.exists():
+        log.append("[SKIP] Suite M14 JANA Studio v4 ausente.")
+        return None
+    run_cmd(["python3", "-m", "unittest", "tests/test_m14_studio_v4.py", "-v"], timeout=240, log=log)
+    log.append(
+        f"[PASS] JANA Studio v4 (Ring 3 App Wizard MISRA/clang-tidy + Live RDTSC Jitter SVG + Multi-Slot 0..3 Board + Session Report) aprovado ({time.monotonic() - t0:.2f}s)."
+    )
+    return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="JANA RTOS Workstation master build & verification pipeline")
     parser.add_argument(
@@ -929,6 +943,14 @@ def main() -> int:
     finally:
         emit_lines(m13_log)
 
+    m14_log: list[str] = []
+    try:
+        sk_m14 = stage_m14_studio_v4(m14_log)
+        if sk_m14:
+            skipped.append(sk_m14)
+    finally:
+        emit_lines(m14_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -936,14 +958,14 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 13 (v1.6.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 14 (v1.7.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
         print(
-            f"JANA RTOS Workstation Milestone 13 (v1.6.0): 6/6 GATES + STUDIO + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT APROVADOS! "
+            f"JANA RTOS Workstation Milestone 14 (v1.7.0): 6/6 GATES + STUDIO v4 + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 STUDIO v4 APROVADOS! "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
     print("========================================================")

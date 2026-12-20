@@ -8,7 +8,7 @@
 - **Zero Alocação Dinâmica (Todas as Fases):** Proibição absoluta de *heap*, `malloc`/`free`/`alloca` ou VLAs em boot ou runtime — toda a memória é estaticamente dimensionada e pré-alocada.
 - **Isolamento Extremo entre Aplicações:** Espaços de endereçamento PML4 disjuntos (`NX`/`SMEP`/`SMAP`), zero memória compartilhada implícita por padrão, IPC exclusivamente via canais estáticos por capacidades, sanitização de contexto/TLB na troca de partição e isolamento de cache via Intel CAT + alinhamento de 64 bytes.
 - **Shell de Manutenção e Diagnóstico em Ring 3:** Partição de manutenção isolada (M2+) para debug fino determinístico e gestão `install`/`uninstall` de aplicações em **slots estáticos pré-alocados** (sem *heap*) sob modo `MAINTENANCE`, com sanitização integral de RAM e PML4 na desinstalação.
-- **IDE Completa de Desenvolvimento (JANA Studio — M6 / v3):** Ambiente integrado na *Service VM* Linux/host (`HLR-IDE-001`..`004`) reunindo editor SDD/C11/ACSL/TLA+ com autocomplete (`clangd`/fallback), *hover*, *go-to-definition*, **Find Implementation**, **Find References**, busca global de símbolos/structs (`Ctrl+K`) e save seguro, painel de provas formais (`wp_tool.py`, EVA, CBMC, TLC, MISRA, MC/DC, rastreabilidade), visualizador gráfico de *Major Frames* TSP/Multicore, Health Monitor ao vivo (`kernel/hm.c` + decodificação simbólica de `RIP` via `addr2line`/`nm`), depurador interativo ao vivo com **Run/Pause/Continue/Step Over/Step Into/Step Out**, **Data Watchpoints**, **timeline de execução**, streaming **SSE** (`/api/debug/stream`), inspeção ao vivo de **threads POSIX (`PTHREAD_PRIO_PROTECT` + semáforos)** e **filas (`mq_*`, SPSC, IVSHMEM, `shm_open`/capacidades)**, além de variáveis/arrays/hex dump, terminal do Shell Ring 3 e deploy via IVSHMEM em slots estáticos.
+- **IDE Completa de Desenvolvimento (JANA Studio — M6 / v4):** Ambiente integrado na *Service VM* Linux/host (`HLR-IDE-001`..`004`) reunindo editor SDD/C11/ACSL/TLA+ com autocomplete (`clangd`/fallback), *hover*, *go-to-definition*, **Find Implementation**, **Find References**, busca global de símbolos/structs (`Ctrl+K`) e save seguro, **Wizard "New Ring 3 App"** (4 templates C11 *freestanding* zero-*heap*/zero-FPU conformes a `cppcheck` MISRA e `clang-tidy` com carga em memória no editor ou execução 1-clique no QEMU vivo sem poluir `sdk/examples/`), **Visualizador SVG ao vivo de `RDTSC` Jitter** (`min`/`avg`/`p50`/`p99`/`max`/`jitter` por slot), **Board Multi-Slot 0..3 ao vivo + Exportação de Relatório de Sessão JSON com SHA-256**, painel de provas formais (`wp_tool.py`, EVA, CBMC, TLC, MISRA, MC/DC, rastreabilidade), visualizador gráfico de *Major Frames* TSP/Multicore, Health Monitor ao vivo (`kernel/hm.c` + decodificação simbólica de `RIP` via `addr2line`/`nm`), depurador interativo ao vivo com **Run/Pause/Continue/Step Over/Step Into/Step Out**, **Data Watchpoints**, **timeline de execução**, streaming **SSE** (`/api/debug/stream`), inspeção ao vivo de **threads POSIX (`PTHREAD_PRIO_PROTECT` + semáforos)** e **filas (`mq_*`, SPSC, IVSHMEM, `shm_open`/capacidades)**, além de variáveis/arrays/hex dump, terminal do Shell Ring 3 e deploy via IVSHMEM em slots estáticos.
 
 O sistema foi projetado para operar como **Pre-launched Real-Time VM** no **ACRN Hypervisor (Hybrid Scenario)** em conjunto com uma **Service VM Linux Workstation**, comunicando-se via **IVSHMEM (`hv-land`)** e **vUART**.
 
@@ -40,7 +40,7 @@ jana-rtos/
 ├── docs/
 │   ├── README.md                   # Documentação pública de arquitetura e uso (Apache-2.0)
 │   ├── ACRN_HARDWARE_BRINGUP.md    # Guia de bring-up físico Intel x86_64 + ACRN Hybrid Scenario (M7)
-│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1..M13: padrões, anti-padrões e evoluções)
+│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1..M14: padrões, anti-padrões e evoluções)
 ├── configs/acrn/                   # Perfis ACRN Hybrid Scenario XML (referência padrão + VT-d opcional)
 ├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, HM, Power, IVSHMEM, Drivers Ring 3 VT-d, Slot Loader, POSIX, Shell)
 ├── include/posix/                  # Headers padrão POSIX freestanding (errno.h, fcntl.h, mqueue.h, sys/mman.h, time.h, sched.h, unistd.h, pthread.h, semaphore.h)
@@ -49,9 +49,9 @@ jana-rtos/
 ├── shell/                          # Partição isolada de Shell de Manutenção Ring 3 formalmente verificada (jana_shell.c)
 ├── arch/x86_64/                    # Bootstrap Long Mode (Multiboot1/2 + PVH, LAPIC MMIO), GDT/TSS64 graváveis por núcleo, IDT + syscall int 0x80 & transição Ring 3 iretq (isr.S/idt.c), HAL WP/NXE/SMEP/SMAP/HLT e SMP LAPIC
 ├── drivers/                        # Drivers vUART, PCI IVSHMEM e partições isoladas Ring 3 VT-d (ring3_eth.c, ring3_vtd_io.c, ring3_nvme.c)
-├── ide/                            # JANA Studio (M6..M9): IDE Python stdlib + UI offline HTML/JS + bridges nativas + qemu_live.py + sdk_builder.py (zero TCB Ring 0)
+├── ide/                            # JANA Studio v4 (M6..M14): IDE Python stdlib + UI offline HTML/JS + bridges nativas + qemu_live.py + sdk_builder.py + studio_v4.py (zero TCB Ring 0)
 ├── sdk/                            # SDK Freestanding Ring 3 (M9..M12): libjana-posix.a, jana_slot.ld.in, 4 exemplos (incl. wcet_jitter_bench) e 2 fault_probes #PF
-├── tests/                          # Testes host + gcov/MC-DC + JANA Studio + release readiness + QEMU Live E2E + SDK pipeline + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT
+├── tests/                          # Testes host + gcov/MC-DC + JANA Studio + release readiness + QEMU Live E2E + SDK pipeline + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 Studio v4
 ├── scripts/                        # Setup WSL2, validador ACRN XML, pre-flight deploy, auditoria board/XML Day 1 (acrn_board_audit.py), stress CAST-32A (hil_cast32a_stress.py), manifesto público, SBOM CycloneDX 1.5 (build_sbom.py), qemu_live_runner.py e pipeline (build_and_verify.py, wp_tool.py)
 ├── Makefile                        # Alvos padronizados de build, provas formais e análise estática
 ├── Dockerfile                      # Ambiente reprodutível com todo o toolchain de verificação
@@ -97,6 +97,7 @@ make hil-stress
 make m12-test
 make sdk-lint
 make m13-test
+make m14-test
 make studio-test
 make studio
 make release-check

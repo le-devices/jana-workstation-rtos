@@ -5,12 +5,13 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>JANA Studio — JANA RTOS Workstation IDE</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b1220'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-size='18' font-weight='bold' fill='%2338bdf8'%3EJ%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="badge-rtos">JANA STUDIO</span>
+      <span class="badge-rtos">JANA STUDIO v4</span>
       <span class="subtitle">JANA RTOS Workstation · x86_64 POSIX PSE51/PSE52 · DO-178C / DO-333 / CAST-32A</span>
     </div>
     <div class="status-pills" id="topbar-pills">
@@ -363,6 +364,83 @@
         </div>
         <div id="sdk-timeline-view" class="small-list mt-sm"></div>
         <pre id="sdk-out" class="output-box mt-sm"></pre>
+      </div>
+
+      <!-- M14: JANA Studio v4 — New Ring 3 App Wizard -->
+      <div class="panel mt" id="panel-ring3-wizard">
+        <div class="panel-hdr">
+          <h3>New Ring 3 App Wizard (Zero-Heap / Zero-FPU · MISRA C:2012 &amp; clang-tidy Compliant)</h3>
+          <span class="tag pub" id="wiz-disk-badge">In-Memory (No sdk/examples/ write unless saved)</span>
+        </div>
+        <div class="wizard-form-row">
+          <label>App Name
+            <input id="wiz-app-name" class="input" value="my_rt_app" placeholder="e.g. flight_ctrl_app" />
+          </label>
+          <label>Template
+            <select id="wiz-template" class="input">
+              <option value="periodic_heartbeat">Periodic Monotonic Heartbeat</option>
+              <option value="pid_loop">Fixed-Point Q16.16 PID Controller</option>
+              <option value="mq_pipeline">Static Message Queue Worker</option>
+              <option value="wcet_probe">RDTSC Cycle-Budget Probe</option>
+            </select>
+          </label>
+          <label>Target Slot (0-3)
+            <input id="wiz-slot-id" class="input inline-num" type="number" min="0" max="3" value="0" />
+          </label>
+          <label>Heartbeat Tag (1-4 ASCII)
+            <input id="wiz-hb-tag" class="input inline-num" style="width:92px" maxlength="4" value="APP0" />
+          </label>
+          <label class="wiz-chk-label">
+            <input id="wiz-run-lint" type="checkbox" checked />
+            <span>Verify MISRA + clang-tidy</span>
+          </label>
+        </div>
+        <div class="row-actions mt-sm">
+          <button class="btn-sm btn-accent" id="btn-wiz-load-editor">Generate &amp; Load in SDD Editor</button>
+          <button class="btn-sm" id="btn-wiz-generate">Generate &amp; Lint Preview</button>
+          <button class="btn btn-ok" id="btn-wiz-run">1-Click Wizard: Generate -&gt; Lint -&gt; Sign -&gt; Run in QEMU</button>
+        </div>
+        <div id="wiz-status-banner" class="status-banner mt-sm">Choose a template to scaffold a zero-heap, zero-FPU/SSE freestanding Ring 3 C11 partition.</div>
+        <pre id="wiz-out" class="output-box mt-sm"></pre>
+      </div>
+
+      <!-- M14: JANA Studio v4 — Live RDTSC Jitter SVG Visualizer -->
+      <div class="panel mt" id="panel-rdtsc-visualizer">
+        <div class="panel-hdr">
+          <h3>Live RDTSC Jitter SVG Visualizer (Per-Quantum Cycles Colored by Slot 0..3)</h3>
+          <div class="row-actions">
+            <button class="btn-sm" id="btn-rdtsc-refresh">Refresh RDTSC Chart</button>
+          </div>
+        </div>
+        <div id="rdtsc-kpi-strip" class="kpi-strip">
+          <div class="kpi-card"><span class="kpi-lbl">Samples</span><strong class="mono-num" id="kpi-rdtsc-count">0</strong></div>
+          <div class="kpi-card"><span class="kpi-lbl">Min (cyc)</span><strong class="mono-num" id="kpi-rdtsc-min">0</strong></div>
+          <div class="kpi-card"><span class="kpi-lbl">Avg (cyc)</span><strong class="mono-num" id="kpi-rdtsc-avg">0</strong></div>
+          <div class="kpi-card"><span class="kpi-lbl">p50 (cyc)</span><strong class="mono-num" id="kpi-rdtsc-p50">0</strong></div>
+          <div class="kpi-card"><span class="kpi-lbl">p99 (cyc)</span><strong class="mono-num" id="kpi-rdtsc-p99">0</strong></div>
+          <div class="kpi-card"><span class="kpi-lbl">Max (cyc)</span><strong class="mono-num" id="kpi-rdtsc-max">0</strong></div>
+          <div class="kpi-card"><span class="kpi-lbl">Jitter (Max-Min)</span><strong class="mono-num" id="kpi-rdtsc-jitter">0</strong></div>
+        </div>
+        <div id="rdtsc-jitter-svg" class="rdtsc-svg-box mt-sm"></div>
+      </div>
+
+      <!-- M14: JANA Studio v4 — Live Multi-Slot 0..3 Telemetry Board + Export Session Report -->
+      <div class="panel mt" id="panel-multislot-board">
+        <div class="panel-hdr">
+          <h3>Live Multi-Slot 0..3 Telemetry Board &amp; Health Monitor</h3>
+          <div class="row-actions">
+            <span class="tag" id="telem-hm-global">HM: OFFLINE</span>
+            <label class="wiz-chk-label" style="margin:0">
+              <input id="chk-telem-poll" type="checkbox" />
+              <span>Auto-Poll (1.5s)</span>
+            </label>
+            <button class="btn-sm" id="btn-telem-refresh">Refresh Board</button>
+            <button class="btn-sm btn-accent" id="btn-export-session-report">Export Session Report (JSON)</button>
+          </div>
+        </div>
+        <div id="telem-global-banner" class="status-banner mb-sm">QEMU Live stopped — start QEMU Live or run a Ring 3 app to inspect Slots 0..3.</div>
+        <div id="slot-board-grid" class="slot-board-grid"></div>
+        <pre id="session-report-preview" class="output-box mt-sm" style="display:none"></pre>
       </div>
     </section>
 
