@@ -7,13 +7,16 @@
  */
 #include "jana_sdk.h"
 
+/* NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp) */
 void _start(void);
 
+/* NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp) */
 void _start(void)
 {
     int rc = jana_app_main();
     jana_sys_exit((uint32_t)rc);
     for (;;) {
+        /* cppcheck-suppress misra-c2012-17.3 */ /* DEV-001: inline asm pause */
         __asm__ volatile("pause" : : : "memory");
     }
 }

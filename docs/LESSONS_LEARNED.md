@@ -293,3 +293,18 @@ Este documento consolida a memória técnica empírica do projeto **JANA RTOS Wo
 
 ### Evoluções de Engenharia Aplicadas no M12
 1. **Kit "Day 1" Intel/ACRN completo e testado offline + QEMU vivo:** `scripts/acrn_board_audit.py` (fixtures positivo/negativo/VT-d/conflito IOMMU, parser de Board Inspector XML, probe local e diff unificado), `sdk/examples/wcet_jitter_bench/main.c`, `scripts/hil_cast32a_stress.py` (`qemu-live` + `acrn-hw`), alvos `make hil-audit`/`hil-stress`/`m12-test`, atualização de `docs/ACRN_HARDWARE_BRINGUP.md` / `certification/docs/00-psac-plan.md` e estágio `[6l/6]` (`tests/test_hil_day1_and_wcet.py`).
+
+---
+
+## 16. Lições Consolidadas do Milestone 13 — Hardening WP, Segurança Negativa ELF64 ao Vivo & MISRA no SDK (*Kaizen*)
+
+### O que deu certo (Padrões replicados no M13)
+1. **Agendamento exclusivo para módulos pesados no Frama-C WP (`plan_wp_schedule` em `scripts/build_and_verify.py`):** Executar `shell/jana_shell.c` e `posix/posix_ipc.c` isoladamente com `par=wp_par` e `timeout=600s` (antes do lote paralelo ordenado por peso com `max_workers=2` e `timeout=360s`) eliminou a disputa de CPU responsável pelos timeouts transitórios de `300s` sem tocar em nenhum contrato ACSL.
+2. **Provas negativas reais de segurança no mailbox IVSHMEM do QEMU vivo (`tests/test_m13_security_and_sdk_lint.py`):** Enviar 4 ataques ELF64 diretamente ao Slot 1 enquanto `pid_controller` executa no Slot 0 (*integrity tag* adulterada, segmento `W+X` validamente re-assinado, invasão de endereço cross-slot `0x04001000` e *magic* corrompido) comprovou rejeição integral no kernel mantendo Slot 0 avançando com `faults=0`.
+3. **Conformidade MISRA C:2012 + `clang-tidy` no SDK sem novos desvios em `cppcheck_suppressions.txt`:** Reutilizar a justificativa `DEV-001` inline para `int $0x80`/`pause` em `sdk/lib/`, usar `--cppcheck-build-dir=<tmpdir>` e verificar cada `sdk/examples/<app>/main.c` individualmente (evitando falso positivo `misra-c2012-8.6` multi-TU sobre `jana_app_main`) zerou avisos em todos os 6 fontes C11 do SDK.
+
+### O que deu errado (Anti-padrões evitados/corrigidos no M13)
+1. **Helper Python barrando teste negativo antes de atingir o kernel (Ataque D):** Chamar `deploy_flow.compute_elf64_integrity_tag()` sobre um ELF64 com *magic* `b"\x00BAD"` disparou `ValueError` no lado host antes do envio ao QEMU. Enviar a tag original via `upload_raw_bytes_to_mailbox()` garantiu que o próprio *parser* do kernel fosse exercitado e aprovasse a rejeição.
+
+### Evoluções de Engenharia Aplicadas no M13
+1. **Alvos `make sdk-lint` / `make m13-test` e estágio `[6m/6]`:** Integração contínua de `cppcheck` MISRA + `clang-tidy` sobre o SDK Ring 3, escalonamento WP determinístico e provas negativas ELF64 ao vivo no pipeline mestre sem qualquer modificação nos 15 módulos C verificados.

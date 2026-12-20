@@ -18,6 +18,17 @@
 #define JANA_WCET_KIND_AVG     3ULL
 #define JANA_WCET_KIND_PJIT    4ULL
 #define JANA_WCET_VAL_MASK     0x00000FFFFFFFFFFFULL
+#define JANA_WCET_KIND_MASK    0xFULL
+#define JANA_WCET_KIND_SHIFT   44U
+#define JANA_WCET_FRAME_MASK   3ULL
+#define JANA_WCET_FNV_OFFSET   2166136261U
+#define JANA_WCET_FNV_PRIME    16777619U
+#define JANA_WCET_SETPOINT     1000
+#define JANA_WCET_KP_Q16       65536
+#define JANA_WCET_KI_Q16       4096
+#define JANA_WCET_KD_Q16       2048
+#define JANA_WCET_OUT_MIN      (-2000)
+#define JANA_WCET_OUT_MAX      2000
 #define JANA_WCET_WORK_ITERS   16U
 #define JANA_WCET_RING_SIZE    16U
 
@@ -53,19 +64,19 @@ static jana_rt_pid_t g_bench_pid;
 static uint64_t jana_wcet_pack_word(uint64_t kind, uint64_t value)
 {
     uint64_t clamped = (value > JANA_WCET_VAL_MASK) ? JANA_WCET_VAL_MASK : value;
-    return JANA_WCET_TAG_PREFIX | ((kind & 0xFULL) << 44U) | clamped;
+    return JANA_WCET_TAG_PREFIX | ((kind & JANA_WCET_KIND_MASK) << JANA_WCET_KIND_SHIFT) | clamped;
 }
 
 static uint32_t jana_wcet_run_deterministic_workload(void)
 {
-    uint32_t acc = 2166136261U;
+    uint32_t acc = JANA_WCET_FNV_OFFSET;
     uint32_t i = 0U;
 
     for (i = 0U; i < JANA_WCET_WORK_ITERS; i++) {
-        int32_t u = jana_rt_pid_step(&g_bench_pid, 1000, g_bench.plant_state);
+        int32_t u = jana_rt_pid_step(&g_bench_pid, JANA_WCET_SETPOINT, g_bench.plant_state);
         g_bench.plant_state += (u / 8);
         acc ^= (uint32_t)u;
-        acc *= 16777619U;
+        acc *= JANA_WCET_FNV_PRIME;
     }
     return acc;
 }
@@ -94,7 +105,8 @@ int jana_app_main(void)
     g_bench.plant_state = 0;
     g_bench.sink = 1U;
 
-    jana_rt_pid_init(&g_bench_pid, 65536, 4096, 2048, -2000, 2000);
+    jana_rt_pid_init(&g_bench_pid, JANA_WCET_KP_Q16, JANA_WCET_KI_Q16, JANA_WCET_KD_Q16,
+                     JANA_WCET_OUT_MIN, JANA_WCET_OUT_MAX);
 
     for (;;) {
         uint64_t t_resume = jana_sys_rdtsc();
@@ -150,7 +162,7 @@ int jana_app_main(void)
 
         /* 3. Latch a coherent 4-word telemetry snapshot at each epoch start (kind=1)
          *    so partial ring cuts always satisfy 0 < min <= avg <= max. */
-        kind = (g_bench.frame_seq & 3ULL) + 1ULL;
+        kind = (g_bench.frame_seq & JANA_WCET_FRAME_MASK) + 1ULL;
         g_bench.frame_seq += 1ULL;
         if (kind == JANA_WCET_KIND_MIN) {
             g_bench.snap_exec_min = g_bench.exec_min;

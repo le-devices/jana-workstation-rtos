@@ -633,6 +633,15 @@ def upload_elf_to_mailbox(slot_id: int, elf_path: str | pathlib.Path, integrity_
     return {"ok": True, "slot_id": int(slot_id), "elf_size": len(elf_bytes), "integrity_tag_u64": int(integrity_tag_u64)}
 
 
+def upload_raw_bytes_to_mailbox(slot_id: int, raw_bytes: bytes, integrity_tag_u64: int) -> dict[str, Any]:
+    with _LOCK:
+        if not _is_running_unlocked() or not _STATE.get("shm_path"):
+            raise RuntimeError("QEMU live is not running")
+        shm_path = str(_STATE["shm_path"])
+    _write_elf_mailbox(shm_path, slot_id=slot_id, elf_bytes=raw_bytes, integrity_tag_u64=integrity_tag_u64)
+    return {"ok": True, "slot_id": int(slot_id), "elf_size": len(raw_bytes), "integrity_tag_u64": int(integrity_tag_u64)}
+
+
 def _parse_x86_64_gdb_regs(pkt: str) -> dict[str, str]:
     body = pkt
     if body.startswith("$"):

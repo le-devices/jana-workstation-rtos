@@ -306,6 +306,34 @@ def stage_host_tests(log: list[str]) -> None:
     log.append(f"[PASS] Testes unitários, cobertura gcov (>=95%) e MC/DC (-fcondition-coverage) aprovados ({elapsed:.2f}s).")
 
 
+WP_EXCLUSIVE_HEAVY = ("shell/jana_shell.c", "posix/posix_ipc.c")
+WP_HEAVY_ORDER = (
+    "kernel/mc_sched.c",
+    "kernel/slot_loader.c",
+    "kernel/space_part.c",
+    "posix/posix_pthread.c",
+    "kernel/power_mgr.c",
+    "kernel/hm.c",
+    "drivers/ring3_eth.c",
+    "drivers/ring3_nvme.c",
+    "kernel/tsp_sched.c",
+    "drivers/ring3_vtd_io.c",
+    "kernel/ivshmem_ipc.c",
+    "kernel/spsc_ring.c",
+    "posix/posix_time.c",
+)
+
+
+def plan_wp_schedule(files: list[str]) -> tuple[list[str], list[str]]:
+    """Split WP sources so heavy modules run solo without CPU contention."""
+    excl_set = set(WP_EXCLUSIVE_HEAVY)
+    exclusive = [f for f in WP_EXCLUSIVE_HEAVY if f in files]
+    rank = {name: idx for idx, name in enumerate(WP_HEAVY_ORDER)}
+    remaining = [f for f in files if f not in excl_set]
+    parallel = sorted(remaining, key=lambda name: (rank.get(name, len(WP_HEAVY_ORDER)), files.index(name)))
+    return exclusive, parallel
+
+
 def stage_framac_wp(
     log: list[str],
     clean_wp: bool,
@@ -324,24 +352,25 @@ def stage_framac_wp(
     log.append(f"[WP] Provers: {','.join(provers)} | par={wp_par} | cache={cache_desc}")
 
     files = list(wp_tool.DEFAULT_SOURCES)
+    exclusive_heavy, parallel_batch = plan_wp_schedule(files)
     total_proved = 0
     total_goals = 0
-    par_per_file = max(2, wp_par // 2) if len(files) > 1 else wp_par
+    par_per_file = max(2, wp_par // 2) if len(parallel_batch) > 1 else wp_par
 
-    def verify_one(rel: str) -> tuple[str, int, int, list[str]]:
+    def verify_one(rel: str, par_val: int, mod_timeout: int) -> tuple[str, int, int, list[str]]:
         f_log: list[str] = []
         cmd = wp_tool.build_wp_cmd(
             framac=framac,
             files=[rel],
             timeout=wp_timeout,
-            par=par_per_file,
+            par=par_val,
             split_cnf=4,
             cache_mode=cache_mode,
             cache_dir=effective_cache_dir,
             provers=provers,
             print_vcs=False,
         )
-        proc = run_cmd(cmd, timeout=300, log=f_log)
+        proc = run_cmd(cmd, timeout=mod_timeout, log=f_log)
         m = re.search(r"Proved goals:\s*(\d+)\s*/\s*(\d+)", proc.stdout)
         if not m:
             raise RuntimeError(f"Não foi possível ler o resumo 'Proved goals' do Frama-C WP para {rel}.")
@@ -350,8 +379,16 @@ def stage_framac_wp(
             raise RuntimeError(f"Frama-C WP não provou todas as obrigações em {rel}: {p_cnt}/{t_cnt}")
         return rel, p_cnt, t_cnt, f_log
 
+    for rel in exclusive_heavy:
+        log.append(f"[WP-SCHED] solo heavy module: {rel} (par={wp_par}, timeout=600s)")
+        _, p_cnt, t_cnt, f_log = verify_one(rel, wp_par, 600)
+        log.extend(f_log)
+        log.append(f"[WP-MOD] {rel}: {p_cnt}/{t_cnt} proved")
+        total_proved += p_cnt
+        total_goals += t_cnt
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        for rel, p_cnt, t_cnt, f_log in pool.map(verify_one, files):
+        for rel, p_cnt, t_cnt, f_log in pool.map(lambda r: verify_one(r, par_per_file, 360), parallel_batch):
             log.extend(f_log)
             log.append(f"[WP-MOD] {rel}: {p_cnt}/{t_cnt} proved")
             total_proved += p_cnt
@@ -714,6 +751,18 @@ def stage_hil_day1_wcet(log: list[str]) -> str | None:
     return None
 
 
+def stage_m13_security_sdk_lint(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6m/6] WP Heavy Scheduling, Live QEMU Negative ELF64 Security & SDK MISRA/clang-tidy (M13) ===")
+    m13_test = REPO_ROOT / "tests" / "test_m13_security_and_sdk_lint.py"
+    if not m13_test.exists():
+        log.append("[SKIP] Suite M13 security/SDK lint ausente.")
+        return None
+    run_cmd(["python3", "-m", "unittest", "tests/test_m13_security_and_sdk_lint.py", "-v"], timeout=240, log=log)
+    log.append(f"[PASS] WP Exclusive Scheduling + Live QEMU Negative ELF64 Security + SDK MISRA/clang-tidy aprovado ({time.monotonic() - t0:.2f}s).")
+    return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="JANA RTOS Workstation master build & verification pipeline")
     parser.add_argument(
@@ -872,6 +921,14 @@ def main() -> int:
     finally:
         emit_lines(m12_log)
 
+    m13_log: list[str] = []
+    try:
+        sk_m13 = stage_m13_security_sdk_lint(m13_log)
+        if sk_m13:
+            skipped.append(sk_m13)
+    finally:
+        emit_lines(m13_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -879,14 +936,14 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 12 (v1.5.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 13 (v1.6.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
         print(
-            f"JANA RTOS Workstation Milestone 12 (v1.5.0): 6/6 GATES + STUDIO + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET APROVADOS! "
+            f"JANA RTOS Workstation Milestone 13 (v1.6.0): 6/6 GATES + STUDIO + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT APROVADOS! "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
     print("========================================================")

@@ -7,16 +7,22 @@
  */
 #include "jana_sdk.h"
 
+#define JANA_RT_Q16_SCALE   65536LL
+#define JANA_RT_PID_MAX_INT 1000000000LL
+
 static uint64_t jana_sdk_syscall0(uint64_t num)
 {
     uint64_t ret = num;
+    /* cppcheck-suppress misra-c2012-17.3 */ /* DEV-001: inline asm syscall */
     __asm__ volatile("int $0x80" : "+a"(ret) : : "memory");
     return ret;
 }
 
+/* cppcheck-suppress misra-c2012-2.7 */ /* DEV-001: arg0 consumed by inline asm */
 static uint64_t jana_sdk_syscall1(uint64_t num, uint64_t arg0)
 {
     uint64_t ret = num;
+    /* cppcheck-suppress misra-c2012-17.3 */ /* DEV-001: inline asm syscall */
     __asm__ volatile("int $0x80" : "+a"(ret) : "D"(arg0) : "memory");
     return ret;
 }
@@ -54,25 +60,29 @@ uint64_t jana_sys_rdtsc(void)
 int32_t jana_rt_clock_gettime(jana_rt_timespec_t *ts)
 {
     uint64_t ns = 0ULL;
+    uint64_t sec_u = 0ULL;
+    uint64_t nsec_u = 0ULL;
 
     if (ts == NULL) {
         return JANA_RT_EINVAL;
     }
     ns = jana_sys_clock_gettime_ns();
-    ts->tv_sec = (int64_t)(ns / JANA_RT_NSEC_PER_SEC);
-    ts->tv_nsec = (int64_t)(ns % JANA_RT_NSEC_PER_SEC);
+    sec_u = ns / JANA_RT_NSEC_PER_SEC;
+    nsec_u = ns % JANA_RT_NSEC_PER_SEC;
+    ts->tv_sec = (int64_t)sec_u;
+    ts->tv_nsec = (int64_t)nsec_u;
     return JANA_RT_OK;
 }
 
 int32_t jana_rt_mq_init(jana_rt_mq_t *mq)
 {
     uint32_t i = 0U;
-    uint32_t b = 0U;
 
     if (mq == NULL) {
         return JANA_RT_EINVAL;
     }
     for (i = 0U; i < JANA_RT_MQ_SLOTS; i++) {
+        uint32_t b = 0U;
         mq->slots[i].len = 0U;
         mq->slots[i].prio = 0U;
         for (b = 0U; b < JANA_RT_MQ_MSG_BYTES; b++) {
@@ -164,7 +174,6 @@ int32_t jana_rt_pid_step(jana_rt_pid_t *pid, int32_t setpoint, int32_t measured)
     int64_t d_term = 0LL;
     int64_t total_q16 = 0LL;
     int64_t out_val = 0LL;
-    int64_t max_int = 1000000000LL;
 
     if (pid == NULL) {
         return 0;
@@ -174,21 +183,25 @@ int32_t jana_rt_pid_step(jana_rt_pid_t *pid, int32_t setpoint, int32_t measured)
     pid->prev_err = (int32_t)err;
 
     pid->integral_q16 += err * (int64_t)pid->ki_q16;
-    if (pid->integral_q16 > max_int) {
-        pid->integral_q16 = max_int;
-    } else if (pid->integral_q16 < -max_int) {
-        pid->integral_q16 = -max_int;
+    if (pid->integral_q16 > JANA_RT_PID_MAX_INT) {
+        pid->integral_q16 = JANA_RT_PID_MAX_INT;
+    } else if (pid->integral_q16 < -JANA_RT_PID_MAX_INT) {
+        pid->integral_q16 = -JANA_RT_PID_MAX_INT;
+    } else {
+        /* within bounds */
     }
 
     p_term = err * (int64_t)pid->kp_q16;
     d_term = deriv * (int64_t)pid->kd_q16;
     total_q16 = p_term + pid->integral_q16 + d_term;
-    out_val = total_q16 / (int64_t)(1U << JANA_RT_Q16_SHIFT);
+    out_val = total_q16 / JANA_RT_Q16_SCALE;
 
     if (out_val > (int64_t)pid->out_max) {
         out_val = (int64_t)pid->out_max;
     } else if (out_val < (int64_t)pid->out_min) {
         out_val = (int64_t)pid->out_min;
+    } else {
+        /* within bounds */
     }
     return (int32_t)out_val;
 }

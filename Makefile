@@ -70,7 +70,7 @@ OBJS := \
 	$(OBJ_DIR)/smp.o \
 	$(OBJ_DIR)/idt.o
 
-.PHONY: all kernel test studio studio-native studio-test release-check evidence-bundle qemu-live e2e-qemu sdk-build sdk-test isolation-test sbom tql5-qual m11-test hil-audit hil-stress m12-test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
+.PHONY: all kernel test studio studio-native studio-test release-check evidence-bundle qemu-live e2e-qemu sdk-build sdk-test sdk-lint isolation-test sbom tql5-qual m11-test hil-audit hil-stress m12-test m13-test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
 
 all: kernel
 
@@ -254,6 +254,27 @@ hil-stress: kernel studio-native
 
 m12-test: kernel studio-native
 	$(PYTHON) -m unittest tests/test_hil_day1_and_wcet.py -v
+
+sdk-lint:
+	@tmpdir=$$(mktemp -d); \
+	set -e; \
+	trap 'rm -rf "$$tmpdir"' EXIT; \
+	cppcheck --enable=all --check-level=exhaustive --std=c11 --platform=unix64 --inline-suppr -D__CPPCHECK__ \
+		--cppcheck-build-dir="$$tmpdir" \
+		--suppressions-list=certification/verification/misra/cppcheck_suppressions.txt \
+		--addon=certification/verification/misra/misra.json --error-exitcode=1 \
+		-Isdk/include sdk/lib/jana_rt_crt0.c sdk/lib/jana_sdk_posix.c; \
+	for ex in sdk/examples/*/main.c; do \
+		cppcheck --enable=all --check-level=exhaustive --std=c11 --platform=unix64 --inline-suppr -D__CPPCHECK__ \
+			--cppcheck-build-dir="$$tmpdir" \
+			--suppressions-list=certification/verification/misra/cppcheck_suppressions.txt \
+			--addon=certification/verification/misra/misra.json --error-exitcode=1 \
+			-Isdk/include "$$ex"; \
+	done; \
+	clang-tidy sdk/lib/jana_rt_crt0.c sdk/lib/jana_sdk_posix.c sdk/examples/*/main.c -- -std=c11 -Isdk/include
+
+m13-test: kernel studio-native
+	$(PYTHON) -m unittest tests/test_m13_security_and_sdk_lint.py -v
 
 verify:
 	$(PYTHON) scripts/build_and_verify.py
