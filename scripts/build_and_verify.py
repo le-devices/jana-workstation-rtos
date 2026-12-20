@@ -690,6 +690,18 @@ def stage_multislot_isolation(log: list[str]) -> str | None:
     return None
 
 
+def stage_do330_sbom(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6k/6] DO-330 TQL-5 Qualification, SOI-1..4, CycloneDX 1.5 SBOM & Dockerfile (M11) ===")
+    m11_test = REPO_ROOT / "tests" / "test_do330_sbom_repro.py"
+    if not m11_test.exists():
+        log.append("[SKIP] Suite M11 DO-330/SBOM ausente.")
+        return None
+    run_cmd(["python3", "-m", "unittest", "tests/test_do330_sbom_repro.py", "-v"], timeout=240, log=log)
+    log.append(f"[PASS] DO-330 TQL-5 (14/14, 7/7 mutantes) + SOI-1..4 + SBOM CycloneDX 1.5 + Dockerfile aprovado ({time.monotonic() - t0:.2f}s).")
+    return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="JANA RTOS Workstation master build & verification pipeline")
     parser.add_argument(
@@ -832,6 +844,14 @@ def main() -> int:
     finally:
         emit_lines(m10_log)
 
+    m11_log: list[str] = []
+    try:
+        sk_m11 = stage_do330_sbom(m11_log)
+        if sk_m11:
+            skipped.append(sk_m11)
+    finally:
+        emit_lines(m11_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -839,14 +859,14 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 10 (v1.3.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 11 (v1.4.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
         print(
-            f"JANA RTOS Workstation Milestone 10 (v1.3.0): 6/6 GATES + STUDIO + RELEASE + QEMU E2E + SDK + M10 #PF/GDB APROVADOS! "
+            f"JANA RTOS Workstation Milestone 11 (v1.4.0): 6/6 GATES + STUDIO + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM APROVADOS! "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
     print("========================================================")

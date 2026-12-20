@@ -260,3 +260,18 @@ Este documento consolida a memória técnica empírica do projeto **JANA RTOS Wo
 
 ### Evoluções de Engenharia Aplicadas no M10
 1. **Provas ao vivo de contenção `#PF` (invasão de irmã & violação W^X) + App customizado do editor + Attach GDB Live:** `sdk/fault_probes/{sibling_invasion.c,wx_write_violation.c}`, endpoints `/api/sdk/isolation-proof`, `/api/sdk/custom-run` e `/api/debug/attach-qemu-live`, controles na UI do JANA Studio (Abas 5 e 6), alvo `make isolation-test` e estágio `[6j/6]` (`tests/test_multislot_isolation_and_gdb.py`).
+
+---
+
+## 14. Lições Consolidadas do Milestone 11 — DO-330 TQL-5, SOI-1..SOI-4, SBOM CycloneDX 1.5 & `Dockerfile` (*Kaizen*)
+
+### O que deu certo (Padrões replicados no M11)
+1. **Qualificação TQL-5 baseada em mutação 100% isolada em `TemporaryDirectory` (`certification/scripts/run_tool_qualification.py`):** Executar os 7 pares positivo/mutante (`Frama-C WP+Z3`, `EVA`, `CBMC`, `cppcheck MISRA`, `clang-tidy`, `TLC` e `validate_acrn_xml.py`) exclusivamente em diretório temporário com cópia local de `.clang-tidy` alcançou **`14/14` casos (`7/7` mutantes mortos, `100.0%`) em `17.59s`**, com zero arquivos `*.dump` residuais e zero edições nos 15 módulos verificados.
+2. **SBOM CycloneDX 1.5 determinístico com verificação SHA-256 à prova de adulteração (`scripts/build_sbom.py`):** Gerar `serialNumber` via UUIDv5 determinístico (`version` + `git_head`) reutilizando a mesma política de exclusão do manifesto público garantiu conformidade estrita `Apache-2.0` vs. `certification/` e detecção imediata de adulteração de 1 caractere hexadecimal.
+3. **Execução antecipada do script de qualificação antes de redigir TQP/TAS/SOI:** Capturar versões exatas (`frama-c 33.0`, `z3 4.13.3`, `cbmc 6.6.0`, `cppcheck 2.19.0`, `clang-tidy 21.1.8`, `openjdk 25.0.5.1`, `python 3.14.4`) e tempos reais direto do JSON evitou qualquer divergência entre evidência gerada e documentação formal.
+
+### O que deu errado (Anti-padrões evitados/corrigidos no M11)
+1. **Variáveis de ambiente ausentes no `Dockerfile` base e omissão de `clangd`/`gdb`/`binutils`:** O `Dockerfile` original não fixava `LC_ALL=C.UTF-8`, `TZ=UTC`, `SOURCE_DATE_EPOCH`, nem incluía `clangd`, `gdb`, `binutils`, `grub-common` e `grub2-common`, nem rodava o pipeline em modo `--sequential`; endurecer o `Dockerfile` alinhou o ambiente em container ao pipeline determinístico de certificação.
+
+### Evoluções de Engenharia Aplicadas no M11
+1. **Pacote DO-330 TQL-5 + Auditoria SOI-1..SOI-4 + Supply Chain:** `certification/docs/{09-do330-tqp-tool-qualification-plan.md,10-do330-tas-tool-accomplishment-summary.md,11-soi-audit-checklist.md}` (`26/31` objetivos `CLOSED` em software/formal/QEMU, `5/31` abertos explicitamente para HIL/DER), `scripts/build_sbom.py`, `Dockerfile` reprodutível, alvos `make sbom`/`tql5-qual`/`m11-test` e estágio `[6k/6]` (`tests/test_do330_sbom_repro.py`).
