@@ -21,7 +21,8 @@ import uuid
 from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULT_OUT = REPO_ROOT / "build" / "release" / "jana-workstation-rtos-v1.4.0-sbom.cdx.json"
+DEFAULT_VERSION = "1.7.0"
+DEFAULT_OUT = REPO_ROOT / "build" / "release" / f"jana-workstation-rtos-v{DEFAULT_VERSION}-sbom.cdx.json"
 EXCLUDED_DIRS = {".git", ".frama-c", "build", "tools", "certification", "__pycache__", "states"}
 UUID_URN_RE = re.compile(r"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
@@ -84,7 +85,11 @@ def _tool_components() -> list[dict[str, Any]]:
     return items
 
 
-def build_sbom(version: str = "1.4.0") -> dict[str, Any]:
+def default_out_for_version(version: str) -> pathlib.Path:
+    return REPO_ROOT / "build" / "release" / f"jana-workstation-rtos-v{version}-sbom.cdx.json"
+
+
+def build_sbom(version: str = DEFAULT_VERSION) -> dict[str, Any]:
     git_head = _git_head(REPO_ROOT)
     serial = "urn:uuid:" + str(
         uuid.uuid5(uuid.NAMESPACE_URL, f"https://github.com/le-devices/jana-workstation-rtos/{version}/{git_head}")
@@ -210,14 +215,28 @@ def verify_sbom(sbom_path: pathlib.Path) -> tuple[bool, list[str]]:
         expected_sha = str(hashes[0].get("content") or "")
 
         if ctype == "file":
-            target = REPO_ROOT / name
-            if not target.exists():
+            if not name or name.startswith("/") or ".." in pathlib.PurePosixPath(name).parts:
+                errors.append(f"Invalid file path in SBOM: {name!r}")
+                continue
+            target = (REPO_ROOT / name).resolve()
+            try:
+                target.relative_to(REPO_ROOT.resolve())
+            except ValueError:
+                errors.append(f"Path escapes repository root: {name}")
+                continue
+            if not target.is_file():
                 errors.append(f"File missing on disk: {name}")
                 continue
             actual_sha = _sha256_file(target)
             if actual_sha != expected_sha:
                 errors.append(f"SHA-256 mismatch on {name}: expected {expected_sha}, got {actual_sha}")
             checked_files += 1
+        elif ctype == "firmware" and name == "build/jana-rtos.elf":
+            elf_target = REPO_ROOT / "build" / "jana-rtos.elf"
+            if elf_target.is_file():
+                actual_sha = _sha256_file(elf_target)
+                if actual_sha != expected_sha:
+                    errors.append(f"SHA-256 mismatch on {name}: expected {expected_sha}, got {actual_sha}")
 
     if checked_files == 0:
         errors.append("No type='file' components verified")
@@ -226,8 +245,8 @@ def verify_sbom(sbom_path: pathlib.Path) -> tuple[bool, list[str]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate or verify CycloneDX 1.5 SBOM for JANA RTOS Workstation")
-    parser.add_argument("--version", default="1.4.0", help="Release version string")
-    parser.add_argument("--out", default=str(DEFAULT_OUT), help="Output CycloneDX JSON path")
+    parser.add_argument("--version", default=DEFAULT_VERSION, help="Release version string")
+    parser.add_argument("--out", default=None, help="Output CycloneDX JSON path (defaults to versioned path)")
     parser.add_argument("--verify", metavar="PATH", help="Verify an existing CycloneDX 1.5 SBOM JSON file")
     args = parser.parse_args()
 
@@ -241,7 +260,7 @@ def main() -> int:
         return 1
 
     sbom = build_sbom(version=args.version)
-    out_path = pathlib.Path(args.out)
+    out_path = pathlib.Path(args.out) if args.out else default_out_for_version(args.version)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
     print(

@@ -672,13 +672,13 @@ def stage_ide_studio(log: list[str]) -> str | None:
 
 def stage_release_readiness(log: list[str]) -> str | None:
     t0 = time.monotonic()
-    log.append("\n=== [6g/6] Prontidão de Release v1.0.0, Pre-Flight ACRN & Pacote de Evidências (M7) ===")
+    log.append("\n=== [6g/6] Prontidão de Release v1.7.0, Pre-Flight ACRN & Pacote de Evidências (M7/M15) ===")
     rel_test = REPO_ROOT / "tests" / "test_release_readiness.py"
     if not rel_test.exists():
         log.append("[SKIP] Suite release readiness ausente.")
         return None
     run_cmd(["python3", "-m", "unittest", "tests/test_release_readiness.py", "-v"], timeout=180, log=log)
-    log.append(f"[PASS] Prontidão de Release v1.0.0 (53/53 HLRs + ACRN Pre-Flight + Manifestos) aprovada ({time.monotonic() - t0:.2f}s).")
+    log.append(f"[PASS] Prontidão de Release v1.7.0 (53/53 HLRs + ACRN Pre-Flight + Manifestos + SBOM + Bundle) aprovada ({time.monotonic() - t0:.2f}s).")
     return None
 
 
@@ -958,14 +958,14 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 14 (v1.7.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 15 (v1.7.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
         print(
-            f"JANA RTOS Workstation Milestone 14 (v1.7.0): 6/6 GATES + STUDIO v4 + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 STUDIO v4 APROVADOS! "
+            f"JANA RTOS Workstation Milestone 15 (v1.7.0): 6/6 GATES + STUDIO v4 + RELEASE v1.7.0 + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 STUDIO v4 APROVADOS! "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
     print("========================================================")

@@ -18,6 +18,7 @@ BUILD_DIR   := build
 OBJ_DIR     := $(BUILD_DIR)/obj
 HOST_DIR    := $(BUILD_DIR)/host
 KERNEL_ELF  := $(BUILD_DIR)/jana-rtos.elf
+RELEASE_VERSION ?= 1.7.0
 
 VERIFIED_SRCS := \
 	kernel/tsp_sched.c \
@@ -216,11 +217,14 @@ studio: studio-native
 
 release-check: kernel
 	$(PYTHON) scripts/acrn_deploy_check.py --hardware-probe
-	$(PYTHON) scripts/build_release_manifest.py
+	$(PYTHON) scripts/build_release_manifest.py --version $(RELEASE_VERSION)
+	$(PYTHON) scripts/build_release_manifest.py --verify $(BUILD_DIR)/release/jana-workstation-rtos-v$(RELEASE_VERSION)-manifest.json
 	$(PYTHON) -m unittest tests/test_release_readiness.py -v
 
 evidence-bundle: kernel
-	$(PYTHON) certification/scripts/generate_evidence_bundle.py
+	$(PYTHON) certification/scripts/generate_evidence_bundle.py --version $(RELEASE_VERSION) --tarball
+	$(PYTHON) certification/scripts/generate_evidence_bundle.py --verify $(BUILD_DIR)/release/jana-certification-evidence-v$(RELEASE_VERSION)
+	$(PYTHON) certification/scripts/generate_evidence_bundle.py --verify $(BUILD_DIR)/release/jana-certification-evidence-v$(RELEASE_VERSION).tar.gz
 
 qemu-live: kernel
 	$(PYTHON) scripts/qemu_live_runner.py
@@ -238,7 +242,8 @@ isolation-test: kernel studio-native
 	$(PYTHON) -m unittest tests/test_multislot_isolation_and_gdb.py -v
 
 sbom: kernel
-	$(PYTHON) scripts/build_sbom.py --version 1.5.0
+	$(PYTHON) scripts/build_sbom.py --version $(RELEASE_VERSION)
+	$(PYTHON) scripts/build_sbom.py --verify $(BUILD_DIR)/release/jana-workstation-rtos-v$(RELEASE_VERSION)-sbom.cdx.json
 
 tql5-qual:
 	$(PYTHON) certification/scripts/run_tool_qualification.py

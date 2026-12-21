@@ -12,6 +12,8 @@
 
 O sistema foi projetado para operar como **Pre-launched Real-Time VM** no **ACRN Hypervisor (Hybrid Scenario)** em conjunto com uma **Service VM Linux Workstation**, comunicando-se via **IVSHMEM (`hv-land`)** e **vUART**.
 
+**Linha de Base Consolidada (`v1.7.0` — Milestones 1 a 15 pré-hardware):** Todos os estágios `[1/6]`..`[6n/6]` aprovados sequencialmente (`0` skips, `0` timeouts WP), `22404/22404` obrigações ACSL provadas, `0` alarmes EVA, `0 of 11006` CBMC, `10/10` TLA+/TLC, `1901/1901` asserções host + Masking MC/DC, `53/53` HLRs, qualificação DO-330 TQL-5 (`14/14`, `7/7` mutantes), kit HIL Intel/ACRN, SDK Ring 3 MISRA/`clang-tidy` e JANA Studio v4, com artefatos de release `v1.7.0` separados por fronteira comercial (manifesto público `Apache-2.0` + SBOM CycloneDX 1.5 vs. pacote restrito SHA-256 em `certification/`). Pausa planejada aguardando chegada do hardware físico Intel/ACRN.
+
 ---
 
 ## Licenciamento e Fronteira Comercial (Open Source vs. Pacote de Certificação)
@@ -40,7 +42,7 @@ jana-rtos/
 ├── docs/
 │   ├── README.md                   # Documentação pública de arquitetura e uso (Apache-2.0)
 │   ├── ACRN_HARDWARE_BRINGUP.md    # Guia de bring-up físico Intel x86_64 + ACRN Hybrid Scenario (M7)
-│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1..M14: padrões, anti-padrões e evoluções)
+│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1..M15: padrões, anti-padrões e evoluções)
 ├── configs/acrn/                   # Perfis ACRN Hybrid Scenario XML (referência padrão + VT-d opcional)
 ├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, HM, Power, IVSHMEM, Drivers Ring 3 VT-d, Slot Loader, POSIX, Shell)
 ├── include/posix/                  # Headers padrão POSIX freestanding (errno.h, fcntl.h, mqueue.h, sys/mman.h, time.h, sched.h, unistd.h, pthread.h, semaphore.h)
@@ -57,10 +59,10 @@ jana-rtos/
 ├── Dockerfile                      # Ambiente reprodutível com todo o toolchain de verificação
 └── certification/                  # [RESTRITO / PROPRIETÁRIO] Pacote de Certificação DO-178C / DO-333 para clientes
     ├── LICENSE-PROPRIETETARY.txt
-    ├── docs/                       # PSAC, HLR, LLR, Formal Spec, Coding Standard, RTM, WCET, MC/DC (07-mcdc-coverage-report.md), SAS (08-sas-accomplishment-summary.md)
+    ├── docs/                       # PSAC, HLR, LLR, Formal Spec, Coding Standard, RTM, WCET, MC/DC, SAS v1.7.0 (08), DO-330 TQP/TAS (09/10) e SOI-1..4 (11)
     ├── specs/tla/                  # Especificações formais em TLA+ (TspScheduler, MulticoreTspScheduler, SpscRing, SpaceIsolation, IvshmemIpc, SlotLifecycle, HealthMonitor, PowerManager, Ring3NetDriver, Ring3StorageVtd)
     ├── verification/               # Drivers Frama-C EVA, harness CBMC e regras MISRA cppcheck
-    └── scripts/                    # Auditoria de rastreabilidade (check_traceability.py) e bundle SHA-256 (generate_evidence_bundle.py)
+    └── scripts/                    # Auditoria de rastreabilidade (check_traceability.py), qualificação TQL-5 (run_tool_qualification.py) e bundle SHA-256 (generate_evidence_bundle.py)
 ```
 
 ---

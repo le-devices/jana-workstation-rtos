@@ -325,3 +325,19 @@ Este documento consolida a memória técnica empírica do projeto **JANA RTOS Wo
 
 ### Evoluções de Engenharia Aplicadas no M14
 1. **JANA Studio v4 completo sem footprint na TCB Ring 0 (`ide/studio_v4.py`, `ide/server.py`, `ide/qemu_live.py`, `ide/web/`):** Wizard "New Ring 3 App" (buffer virtual no editor ou 1-clique no QEMU vivo), Visualizador SVG ao vivo de `RDTSC` Jitter (`min`/`avg`/`p50`/`p99`/`max`/`jitter`), Board Multi-Slot `0..3` + HM ao vivo, Exportação de Relatório de Sessão JSON com SHA-256, alvo `make m14-test` e estágio `[6n/6]` (`tests/test_m14_studio_v4.py`) mantendo **zero** edições nos 15 módulos C verificados.
+
+---
+
+## 18. Lições Consolidadas do Milestone 15 — Consolidação Final Pré-Hardware (`v1.7.0`) (*Kaizen*)
+
+### O que deu certo (Padrões replicados no M15)
+1. **Derivação automática do caminho de saída a partir de `--version` nos geradores de release:** Substituir caminhos padrão fixos (`v1.0.0`, `v1.4.0`) por `default_out_for_version(args.version)` em `scripts/build_release_manifest.py`, `scripts/build_sbom.py` e `certification/scripts/generate_evidence_bundle.py` (com `RELEASE_VERSION ?= 1.7.0` centralizado no `Makefile`) eliminou qualquer deriva entre a versão declarada no payload JSON e o nome do artefato gerado.
+2. **Empacotamento `.tar.gz` determinístico com verificação `--verify` direta e rejeição de arquivos não listados (`generate_evidence_bundle.py`):** Empacotar o pacote restrito de evidências com `mtime=0`, `uid/gid=0` e membros ordenados, suportando `--verify` tanto sobre diretórios quanto sobre `.tar.gz` (com checagem anti-*path-traversal*, rejeição de links simbólicos e detecção de arquivos injetados não presentes em `MANIFEST.sha256`), fechou lacunas de integridade sem dependências externas.
+3. **Regeneração dos artefatos de release após commit e criação das tags `v1.7.0`:** Como `build/release/` é ignorado pelo Git e os artefatos embutem `git_head`, `public_repo_commit` e `certification_repo_commit`, regenerar e verificar os 3 artefatos após os commits/tags finais garantiu correspondência exata entre os metadados assinados e os commits publicados nas releases sincronizadas.
+
+### O que deu errado (Anti-padrões evitados/corrigidos no M15)
+1. **Descompasso silencioso entre `--version` e `--out` em versões anteriores do `Makefile`:** No alvo `make sbom` pré-M15 (`build_sbom.py --version 1.5.0` sem `--out`), o valor fixo `DEFAULT_OUT` continuava gravando `jana-workstation-rtos-v1.4.0-sbom.cdx.json`. Tornar `--out` derivável de `--version` por padrão e acoplar `--verify` aos alvos `make release-check`, `make sbom` e `make evidence-bundle` corrigiu definitivamente a deriva.
+2. **Verificação parcial apenas de arquivos listados no `MANIFEST.sha256`:** O verificador original de M7 validava hashes dos itens listados mas não sinalizava arquivos extras inseridos no diretório do bundle. Adicionar a checagem `actual_files - expected_files - {"MANIFEST.sha256"}` endureceu a detecção de adulteração.
+
+### Evoluções de Engenharia Aplicadas no M15
+1. **Consolidação pré-hardware `v1.7.0` completa e sincronizada:** SAS `v1.7.0` consolidado (`certification/docs/08-sas-accomplishment-summary.md`) cobrindo Milestones 1–15 e todos os estágios `[1/6]`..`[6n/6]`, atualização do PSAC (`00-psac-plan.md`), `certification/README.md`, `README.md`, `docs/README.md`, `Makefile` (`RELEASE_VERSION ?= 1.7.0`), `--verify` em manifesto público/SBOM/bundle `.tar.gz` e expansão da suíte `tests/test_release_readiness.py` (`6/6` testes), mantendo **zero** alterações nos 15 módulos C verificados e **zero** novos desvios em `cppcheck_suppressions.txt`.
