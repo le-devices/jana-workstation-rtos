@@ -8,9 +8,12 @@ JANA RTOS Workstation — Release Readiness, ACRN Pre-Flight & Certification Bun
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import pathlib
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -242,6 +245,268 @@ class TestReleaseReadiness(unittest.TestCase):
         self.assertNotIn(LEGACY_BRAND, sas_text)
         for stage_marker in ("[1/6]", "[6g/6]", "[6k/6]", "[6l/6]", "[6m/6]", "[6n/6]"):
             self.assertIn(stage_marker, sas_text, msg=f"Missing stage {stage_marker} in SAS")
+
+    def test_07_manifest_and_sbom_adversarial_boundary_and_malformed_inputs(self) -> None:
+        manifest_script = REPO_ROOT / "scripts" / "build_release_manifest.py"
+        sbom_script = REPO_ROOT / "scripts" / "build_sbom.py"
+        readme_path = REPO_ROOT / "README.md"
+        readme_sha = hashlib.sha256(readme_path.read_bytes()).hexdigest()
+
+        with tempfile.TemporaryDirectory(prefix="jana_adv_pub_") as tmp:
+            tmp_p = pathlib.Path(tmp)
+            manifest_out = tmp_p / "manifest.json"
+            sbom_out = tmp_p / "sbom.cdx.json"
+
+            self.assertEqual(
+                subprocess.run(
+                    [sys.executable, str(manifest_script), "--out", str(manifest_out)],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                ).returncode,
+                0,
+            )
+            self.assertEqual(
+                subprocess.run(
+                    [sys.executable, str(sbom_script), "--out", str(sbom_out)],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                ).returncode,
+                0,
+            )
+
+            base_manifest = json.loads(manifest_out.read_text(encoding="utf-8"))
+            base_sbom = json.loads(sbom_out.read_text(encoding="utf-8"))
+
+            def _verify_fail(script: pathlib.Path, target: pathlib.Path, label: str) -> None:
+                res = subprocess.run(
+                    [sys.executable, str(script), "--verify", str(target)],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(res.returncode, 1, msg=f"{label}: expected rc=1, got {res.returncode} ({res.stderr})")
+                self.assertNotIn("Traceback", res.stderr, msg=f"{label}: crashed with traceback")
+
+            # 1. Non-canonical ./certification/ bypass (with real disk SHA if certification/ exists)
+            cert_lic = CERT_ROOT / "LICENSE-PROPRIETARY.txt"
+            cert_sha = hashlib.sha256(cert_lic.read_bytes()).hexdigest() if cert_lic.is_file() else "a" * 64
+            cert_size = cert_lic.stat().st_size if cert_lic.is_file() else 10
+
+            m_cert = json.loads(json.dumps(base_manifest))
+            m_cert["files"].append(
+                {
+                    "path": "./certification/LICENSE-PROPRIETARY.txt",
+                    "size_bytes": cert_size,
+                    "sha256": cert_sha,
+                    "license": "Apache-2.0",
+                }
+            )
+            m_cert["file_count"] = len(m_cert["files"])
+            p_m_cert = tmp_p / "m_cert_bypass.json"
+            p_m_cert.write_text(json.dumps(m_cert), encoding="utf-8")
+            _verify_fail(manifest_script, p_m_cert, "manifest ./certification/ bypass")
+
+            s_cert = json.loads(json.dumps(base_sbom))
+            s_cert["components"].append(
+                {
+                    "type": "file",
+                    "bom-ref": "file:./certification/LICENSE-PROPRIETARY.txt",
+                    "name": "./certification/LICENSE-PROPRIETARY.txt",
+                    "version": "1.7.0",
+                    "licenses": [{"license": {"id": "Apache-2.0"}}],
+                    "hashes": [{"alg": "SHA-256", "content": cert_sha}],
+                }
+            )
+            p_s_cert = tmp_p / "s_cert_bypass.json"
+            p_s_cert.write_text(json.dumps(s_cert), encoding="utf-8")
+            _verify_fail(sbom_script, p_s_cert, "sbom ./certification/ bypass")
+
+            # 2. Duplicate path via ./README.md in manifest & excluded .git/HEAD
+            m_dup = json.loads(json.dumps(base_manifest))
+            m_dup["files"].append(
+                {
+                    "path": "./README.md",
+                    "size_bytes": readme_path.stat().st_size,
+                    "sha256": readme_sha,
+                    "license": "Apache-2.0",
+                }
+            )
+            m_dup["file_count"] = len(m_dup["files"])
+            p_m_dup = tmp_p / "m_dup.json"
+            p_m_dup.write_text(json.dumps(m_dup), encoding="utf-8")
+            _verify_fail(manifest_script, p_m_dup, "manifest duplicate ./README.md")
+
+            # 3. Tampered kernel_elf size_bytes in manifest
+            if base_manifest.get("kernel_elf"):
+                m_elf = json.loads(json.dumps(base_manifest))
+                m_elf["kernel_elf"]["size_bytes"] = 999999999
+                p_m_elf = tmp_p / "m_elf_size.json"
+                p_m_elf.write_text(json.dumps(m_elf), encoding="utf-8")
+                _verify_fail(manifest_script, p_m_elf, "manifest kernel_elf size tamper")
+
+            # 4. Unverified arbitrary firmware component in SBOM
+            s_fw = json.loads(json.dumps(base_sbom))
+            s_fw["components"].append(
+                {
+                    "type": "firmware",
+                    "bom-ref": "firmware:build/fake.elf",
+                    "name": "build/fake.elf",
+                    "version": "1.7.0",
+                    "licenses": [{"license": {"id": "Apache-2.0"}}],
+                    "hashes": [{"alg": "SHA-256", "content": "0" * 64}],
+                }
+            )
+            p_s_fw = tmp_p / "s_fake_fw.json"
+            p_s_fw.write_text(json.dumps(s_fw), encoding="utf-8")
+            _verify_fail(sbom_script, p_s_fw, "sbom arbitrary firmware component")
+
+            # 5. Malformed JSON array & non-UTF8 must fail cleanly without Traceback
+            arr_file = tmp_p / "arr.json"
+            arr_file.write_text("[]", encoding="utf-8")
+            bin_file = tmp_p / "bin.json"
+            bin_file.write_bytes(b"\xff\xfe\x00")
+            for target_f, lbl in ((arr_file, "json-array"), (bin_file, "non-utf8")):
+                _verify_fail(manifest_script, target_f, f"manifest {lbl}")
+                _verify_fail(sbom_script, target_f, f"sbom {lbl}")
+
+            # 6. Unsafe --version traversal rejected cleanly
+            for script in (manifest_script, sbom_script):
+                bad_ver = subprocess.run(
+                    [sys.executable, str(script), "--version", "../../evil"],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(bad_ver.returncode, 1)
+                self.assertNotIn("Traceback", bad_ver.stderr)
+
+    def test_08_certification_bundle_adversarial_tar_and_symlink_hardening(self) -> None:
+        gen_script = CERT_ROOT / "scripts" / "generate_evidence_bundle.py"
+        if not gen_script.exists():
+            self.skipTest("certification/ absent (open-source-only mode)")
+
+        with tempfile.TemporaryDirectory(prefix="jana_adv_cert_") as tmp:
+            tmp_p = pathlib.Path(tmp)
+            bundle_dir = tmp_p / "jana-certification-evidence-v1.7.0"
+            tarball_path = tmp_p / "jana-certification-evidence-v1.7.0.tar.gz"
+
+            proc = subprocess.run(
+                [sys.executable, str(gen_script), "--out-dir", str(bundle_dir), "--tarball"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
+            # Verify deterministic normalized tarball file modes (no 0777 world-writable entries)
+            with tarfile.open(tarball_path, mode="r:gz") as tf:
+                members = tf.getmembers()
+                self.assertGreater(len(members), 10)
+                for m in members:
+                    expected_mode = 0o755 if m.name.endswith((".py", ".sh")) else 0o644
+                    self.assertEqual(m.mode & 0o777, expected_mode, msg=f"Bad mode {oct(m.mode)} on {m.name}")
+                    self.assertEqual(m.uid, 0)
+                    self.assertEqual(m.gid, 0)
+                    self.assertEqual(m.mtime, 0)
+
+            def _verify_fail(target: pathlib.Path, label: str) -> None:
+                res = subprocess.run(
+                    [sys.executable, str(gen_script), "--verify", str(target)],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(res.returncode, 1, msg=f"{label}: expected rc=1, got {res.returncode} ({res.stderr})")
+                self.assertNotIn("Traceback", res.stderr, msg=f"{label}: crashed with traceback")
+
+            # 1. Duplicate tar member shadowing attack
+            dup_tb = tmp_p / "dup.tar.gz"
+            with tarfile.open(tarball_path, mode="r:gz") as src, tarfile.open(dup_tb, mode="w:gz") as dst:
+                for m in src.getmembers():
+                    src_f = src.extractfile(m)
+                    payload = src_f.read() if src_f else b""
+                    if m.name.endswith("/README.md"):
+                        evil = tarfile.TarInfo(m.name)
+                        evil_data = b"shadowed evil content\n"
+                        evil.size = len(evil_data)
+                        dst.addfile(evil, io.BytesIO(evil_data))
+                    dst.addfile(m, io.BytesIO(payload))
+            _verify_fail(dup_tb, "duplicate tar member shadowing")
+
+            # 2. Malicious tarballs: symlink, hardlink, .. traversal, backslash traversal, empty, multi-root
+            sym_tb = tmp_p / "sym.tar.gz"
+            with tarfile.open(sym_tb, mode="w:gz") as tf:
+                ti = tarfile.TarInfo("bundle/link")
+                ti.type = tarfile.SYMTYPE
+                ti.linkname = "/etc/passwd"
+                tf.addfile(ti)
+            _verify_fail(sym_tb, "tar symlink member")
+
+            lnk_tb = tmp_p / "hardlink.tar.gz"
+            with tarfile.open(lnk_tb, mode="w:gz") as tf:
+                ti = tarfile.TarInfo("bundle/hlink")
+                ti.type = tarfile.LNKTYPE
+                ti.linkname = "bundle/README.md"
+                tf.addfile(ti)
+            _verify_fail(lnk_tb, "tar hardlink member")
+
+            trav_tb = tmp_p / "trav.tar.gz"
+            with tarfile.open(trav_tb, mode="w:gz") as tf:
+                ti = tarfile.TarInfo("../escape.txt")
+                ti.size = 4
+                tf.addfile(ti, io.BytesIO(b"evil"))
+            _verify_fail(trav_tb, "tar .. traversal")
+
+            bs_tb = tmp_p / "backslash.tar.gz"
+            with tarfile.open(bs_tb, mode="w:gz") as tf:
+                ti = tarfile.TarInfo("bundle/..\\escape.txt")
+                ti.size = 4
+                tf.addfile(ti, io.BytesIO(b"evil"))
+            _verify_fail(bs_tb, "tar backslash path")
+
+            empty_tb = tmp_p / "empty.tar.gz"
+            with tarfile.open(empty_tb, mode="w:gz"):
+                pass
+            _verify_fail(empty_tb, "empty tar.gz")
+
+            multi_tb = tmp_p / "multi.tar.gz"
+            with tarfile.open(multi_tb, mode="w:gz") as tf:
+                for name in ("rootA/a.txt", "rootB/b.txt"):
+                    ti = tarfile.TarInfo(name)
+                    ti.size = 1
+                    tf.addfile(ti, io.BytesIO(b"x"))
+            _verify_fail(multi_tb, "multi-root tar.gz")
+
+            # 3. Broken symlink inside bundle_dir must be rejected
+            broken_sym = bundle_dir / "broken_symlink"
+            broken_sym.symlink_to("/nonexistent_jana_target_xyz")
+            _verify_fail(bundle_dir, "dir broken symlink")
+            broken_sym.unlink()
+
+            # 4. Non-UTF8 MANIFEST.sha256 must fail cleanly without Traceback
+            bad_utf8_dir = tmp_p / "bad_utf8"
+            bad_utf8_dir.mkdir()
+            (bad_utf8_dir / "MANIFEST.sha256").write_bytes(b"\xff\xfe\x00invalid")
+            _verify_fail(bad_utf8_dir, "non-UTF8 MANIFEST.sha256")
+
+            # 5. Unsafe --version traversal rejected cleanly
+            bad_ver = subprocess.run(
+                [sys.executable, str(gen_script), "--version", "../../evil"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(bad_ver.returncode, 1)
+            self.assertNotIn("Traceback", bad_ver.stderr)
 
 
 if __name__ == "__main__":

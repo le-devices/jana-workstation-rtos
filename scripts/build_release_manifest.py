@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 from typing import Any
@@ -25,6 +26,8 @@ SPDX_EXTS = {".c", ".h", ".S", ".ld", ".py", ".js", ".css", ".html", ".sh", ".md
 SPDX_EXEMPT_NAMES = {"LICENSE", "NOTICE", "Makefile", "Dockerfile", ".gitignore", ".clang-tidy", ".gitattributes"}
 LEGACY_BRAND = "AE" + "GIS"
 LEGACY_BRAND_EXEMPT = {"AGENTS.md", "verification_panel.py", "build_release_manifest.py"}
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 def _sha256_file(path: pathlib.Path) -> str:
@@ -43,8 +46,35 @@ def _git_head(cwd: pathlib.Path) -> str:
         return "unknown"
 
 
+def validate_version(version: str) -> str:
+    if not isinstance(version, str) or not VERSION_RE.match(version) or ".." in version:
+        raise ValueError(f"Unsafe or invalid release version: {version!r}")
+    return version
+
+
 def default_out_for_version(version: str) -> pathlib.Path:
-    return REPO_ROOT / "build" / "release" / f"jana-workstation-rtos-v{version}-manifest.json"
+    ver = validate_version(version)
+    return REPO_ROOT / "build" / "release" / f"jana-workstation-rtos-v{ver}-manifest.json"
+
+
+def _is_canonical_rel_path(rel: str) -> bool:
+    if not rel or "\x00" in rel or "\\" in rel or rel.startswith("/") or rel.endswith("/") or "//" in rel:
+        return False
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return False
+    if ":" in parts[0] or pathlib.PureWindowsPath(rel).is_absolute():
+        return False
+    return True
+
+
+def _has_symlink_component(root: pathlib.Path, rel: str) -> bool:
+    cur = root
+    for part in rel.split("/"):
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
 
 
 def build_manifest(version: str = DEFAULT_VERSION) -> dict[str, Any]:
@@ -114,13 +144,16 @@ def build_manifest(version: str = DEFAULT_VERSION) -> dict[str, Any]:
 
 def verify_manifest(manifest_path: pathlib.Path) -> tuple[bool, list[str]]:
     errors: list[str] = []
-    if not manifest_path.exists():
+    if not manifest_path.is_file():
         return False, [f"Manifest file not found: {manifest_path}"]
 
     try:
         doc = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        return False, [f"Invalid JSON in manifest: {exc}"]
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        return False, [f"Invalid or unreadable manifest JSON: {exc}"]
+
+    if not isinstance(doc, dict):
+        return False, [f"Manifest root must be a JSON object, got {type(doc).__name__}"]
 
     if doc.get("product") != "JANA RTOS Workstation":
         errors.append(f"Unexpected product: {doc.get('product')!r}")
@@ -128,14 +161,18 @@ def verify_manifest(manifest_path: pathlib.Path) -> tuple[bool, list[str]]:
         errors.append(f"Unexpected license: {doc.get('license')!r}")
     if doc.get("boundary_clean") is not True:
         errors.append(f"boundary_clean is not true: {doc.get('boundary_clean')!r}")
-    if not isinstance(doc.get("version"), str) or not doc["version"].strip():
-        errors.append(f"Invalid version: {doc.get('version')!r}")
+    ver = doc.get("version")
+    if not isinstance(ver, str) or not VERSION_RE.match(ver) or ".." in ver:
+        errors.append(f"Invalid version: {ver!r}")
 
-    checks = doc.get("checks") or {}
-    for key in ("missing_spdx", "brand_leaks", "certification_leaks", "dump_files"):
-        vals = checks.get(key)
-        if not isinstance(vals, list) or vals:
-            errors.append(f"Check '{key}' non-empty or invalid: {vals!r}")
+    checks = doc.get("checks")
+    if not isinstance(checks, dict):
+        errors.append("Manifest 'checks' must be a JSON object")
+    else:
+        for key in ("missing_spdx", "brand_leaks", "certification_leaks", "dump_files"):
+            vals = checks.get(key)
+            if not isinstance(vals, list) or vals:
+                errors.append(f"Check '{key}' non-empty or invalid: {vals!r}")
 
     files = doc.get("files")
     if not isinstance(files, list) or not files:
@@ -147,48 +184,82 @@ def verify_manifest(manifest_path: pathlib.Path) -> tuple[bool, list[str]]:
 
     repo_resolved = REPO_ROOT.resolve()
     seen_paths: set[str] = set()
-    for entry in files:
-        rel = str(entry.get("path") or "")
-        if not rel or rel.startswith("/") or ".." in pathlib.PurePosixPath(rel).parts:
-            errors.append(f"Invalid relative path in manifest: {rel!r}")
+    for idx, entry in enumerate(files):
+        if not isinstance(entry, dict):
+            errors.append(f"Manifest entry #{idx} must be a JSON object")
             continue
-        if rel in seen_paths:
-            errors.append(f"Duplicate path in manifest: {rel}")
+        rel = entry.get("path")
+        if not isinstance(rel, str) or not _is_canonical_rel_path(rel):
+            errors.append(f"Invalid or non-canonical relative path in manifest: {rel!r}")
             continue
-        seen_paths.add(rel)
-        if rel.startswith("certification/"):
-            errors.append(f"Proprietary certification path leaked in manifest: {rel}")
+        if _has_symlink_component(REPO_ROOT, rel):
+            errors.append(f"Symlink path not permitted in manifest: {rel}")
             continue
-        if rel.endswith(".dump"):
-            errors.append(f"Stray dump file listed in manifest: {rel}")
-            continue
-        if entry.get("license") != "Apache-2.0":
-            errors.append(f"Unexpected license on {rel}: {entry.get('license')!r}")
 
         target = (REPO_ROOT / rel).resolve()
         try:
-            target.relative_to(repo_resolved)
+            canon = target.relative_to(repo_resolved).as_posix()
         except ValueError:
             errors.append(f"Path escapes repository root: {rel}")
             continue
+        if canon != rel:
+            errors.append(f"Non-canonical path in manifest: {rel!r} (resolved to {canon!r})")
+            continue
+        if canon in seen_paths:
+            errors.append(f"Duplicate path in manifest: {canon}")
+            continue
+        seen_paths.add(canon)
+
+        canon_parts = pathlib.PurePosixPath(canon).parts
+        if "certification" in canon_parts:
+            errors.append(f"Proprietary certification path leaked in manifest: {canon}")
+            continue
+        if any(part in EXCLUDED_DIRS for part in canon_parts):
+            errors.append(f"Excluded directory path listed in manifest: {canon}")
+            continue
+        if canon.endswith(".dump"):
+            errors.append(f"Stray dump file listed in manifest: {canon}")
+            continue
+        if entry.get("license") != "Apache-2.0":
+            errors.append(f"Unexpected license on {canon}: {entry.get('license')!r}")
+
+        expected_sha = entry.get("sha256")
+        if not isinstance(expected_sha, str) or not SHA256_RE.match(expected_sha):
+            errors.append(f"Invalid SHA-256 format on {canon}: {expected_sha!r}")
+        expected_size = entry.get("size_bytes")
+        if isinstance(expected_size, bool) or not isinstance(expected_size, int) or expected_size < 0:
+            errors.append(f"Invalid size_bytes on {canon}: {expected_size!r}")
+
         if not target.is_file():
-            errors.append(f"File missing on disk: {rel}")
+            errors.append(f"File missing on disk: {canon}")
             continue
         actual_sha = _sha256_file(target)
-        if actual_sha != entry.get("sha256"):
-            errors.append(f"SHA-256 mismatch on {rel}: expected {entry.get('sha256')}, got {actual_sha}")
-        if target.stat().st_size != entry.get("size_bytes"):
-            errors.append(f"Size mismatch on {rel}: expected {entry.get('size_bytes')}, got {target.stat().st_size}")
+        if actual_sha != expected_sha:
+            errors.append(f"SHA-256 mismatch on {canon}: expected {expected_sha}, got {actual_sha}")
+        if target.stat().st_size != expected_size:
+            errors.append(f"Size mismatch on {canon}: expected {expected_size}, got {target.stat().st_size}")
 
     elf_info = doc.get("kernel_elf")
-    if isinstance(elf_info, dict):
-        elf_path = REPO_ROOT / "build" / "jana-rtos.elf"
-        if elf_path.is_file():
-            actual_elf_sha = _sha256_file(elf_path)
-            if actual_elf_sha != elf_info.get("sha256"):
-                errors.append(
-                    f"Kernel ELF SHA-256 mismatch: expected {elf_info.get('sha256')}, got {actual_elf_sha}"
-                )
+    if elf_info is not None:
+        if not isinstance(elf_info, dict):
+            errors.append(f"kernel_elf must be an object or null, got {type(elf_info).__name__}")
+        else:
+            if elf_info.get("path") != "build/jana-rtos.elf":
+                errors.append(f"Unexpected kernel_elf path: {elf_info.get('path')!r}")
+            elf_sha = elf_info.get("sha256")
+            if not isinstance(elf_sha, str) or not SHA256_RE.match(elf_sha):
+                errors.append(f"Invalid kernel_elf sha256: {elf_sha!r}")
+            elf_size = elf_info.get("size_bytes")
+            if isinstance(elf_size, bool) or not isinstance(elf_size, int) or elf_size < 0:
+                errors.append(f"Invalid kernel_elf size_bytes: {elf_size!r}")
+            elf_path = REPO_ROOT / "build" / "jana-rtos.elf"
+            if elf_path.is_file():
+                actual_elf_sha = _sha256_file(elf_path)
+                if actual_elf_sha != elf_sha:
+                    errors.append(f"Kernel ELF SHA-256 mismatch: expected {elf_sha}, got {actual_elf_sha}")
+                actual_elf_size = elf_path.stat().st_size
+                if actual_elf_size != elf_size:
+                    errors.append(f"Kernel ELF size mismatch: expected {elf_size}, got {actual_elf_size}")
 
     return len(errors) == 0, errors
 
@@ -209,8 +280,14 @@ def main() -> int:
             print(f"[RELEASE-MANIFEST ERROR] {e}", file=sys.stderr)
         return 1
 
-    manifest = build_manifest(version=args.version)
-    out_path = pathlib.Path(args.out) if args.out else default_out_for_version(args.version)
+    try:
+        version = validate_version(args.version)
+        out_path = pathlib.Path(args.out) if args.out else default_out_for_version(version)
+    except ValueError as exc:
+        print(f"[RELEASE-MANIFEST ERROR] {exc}", file=sys.stderr)
+        return 1
+
+    manifest = build_manifest(version=version)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
