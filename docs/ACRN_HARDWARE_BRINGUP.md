@@ -119,16 +119,20 @@ O 4º aplicativo oficial do SDK (`libjana-posix.a`, zero *heap*, zero FPU/SSE) m
 python3 scripts/jana_app_build.py --app wcet_jitter_bench --slot 0
 ```
 
-### 6.3 Harness de Estresse CAST-32A / AMC 20-193 (`scripts/hil_cast32a_stress.py`)
-Valida ausência de interferência da *Service VM* Linux (carga de CPU + *thrashing* de memória/LLC em strides de 64 B + rajadas IVSHMEM) reportando latência `p50`/`p95`/`p99`/`max` e telemetria `RDTSC`:
+### 6.3 Harness de Estresse CAST-32A / AMC 20-193 & Benchmark IVSHMEM Zero-`fork/exec` (`scripts/hil_cast32a_stress.py`, `ide/native/jana_linux_peer.c` — M12 / M16)
+Valida ausência de interferência da *Service VM* Linux (carga de CPU + *thrashing* de memória/LLC em strides de 64 B + rajadas IVSHMEM) usando por padrão o motor **C puro zero-`fork/exec`** (`jana_linux_peer --mode bench`), que realiza um único `mmap` sobre `/dev/uio0` (ou arquivo compartilhado) e mede `N` *round-trips* ACK com `CLOCK_MONOTONIC_RAW` (fallback `CLOCK_MONOTONIC`), zero alocação dinâmica e estatísticas exatas `min`/`p50`/`p95`/`p99`/`max`/`mean`/`jitter` em nanossegundos e microssegundos, além da telemetria `RDTSC`:
 
 ```bash
 # Validação offline ponta a ponta contra QEMU Live (hoje):
 make hil-stress
+make ivshmem-bench
+
+# Benchmark C puro direto sobre /dev/uio0 (zero fork/exec, resolução sub-microssegundo):
+./build/ide/jana_linux_peer --dev /dev/uio0 --mode bench --samples 1000 --warmup 20 --poll-us 0
 
 # Execução Day 1 na Service VM Linux sobre hardware físico Intel + ACRN:
 python3 scripts/hil_cast32a_stress.py --target acrn-hw --uio-dev /dev/uio0 \
-  --stress-cpus 0,1 --cpu-workers 2 --mem-mb 32 --samples 200 \
+  --stress-cpus 0,1 --cpu-workers 2 --mem-mb 32 --samples 200 --poll-us 0 \
   --max-interference-ratio 1.25 \
   --out-json build/hil/cast32a_hw.json --out-md build/hil/cast32a_hw.md
 ```

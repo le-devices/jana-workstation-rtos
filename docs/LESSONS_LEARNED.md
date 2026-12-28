@@ -341,3 +341,19 @@ Este documento consolida a memória técnica empírica do projeto **JANA RTOS Wo
 
 ### Evoluções de Engenharia Aplicadas no M15
 1. **Consolidação pré-hardware `v1.7.0` completa e sincronizada:** SAS `v1.7.0` consolidado (`certification/docs/08-sas-accomplishment-summary.md`) cobrindo Milestones 1–15 e todos os estágios `[1/6]`..`[6n/6]`, atualização do PSAC (`00-psac-plan.md`), `certification/README.md`, `README.md`, `docs/README.md`, `Makefile` (`RELEASE_VERSION ?= 1.7.0`), `--verify` endurecido em manifesto público/SBOM/bundle `.tar.gz` e expansão da suíte `tests/test_release_readiness.py` (`8/8` testes), mantendo **zero** alterações nos 15 módulos C verificados e **zero** novos desvios em `cppcheck_suppressions.txt`.
+
+---
+
+## 19. Lições Consolidadas do Milestone 16 — Benchmark IVSHMEM Zero-`fork/exec` em C Puro (`v1.8.0`) (*Kaizen*)
+
+### O que deu certo (Padrões replicados no M16)
+1. **Substituição de `fork/exec` por amostra por `mmap` único + medição em C puro (`ide/native/jana_linux_peer.c --mode bench`):** Eliminar a criação de 2+ processos por amostra e o `time.sleep(0.01)` em Python reduziu a mediana de *round-trip* IVSHMEM no QEMU Live de **`10.775 ms` (`legacy-fork`) para `14.212 us` (`c-bench`, redução de ~758x)**, e demonstrou resolução sub-microssegundo em memória compartilhada entre processos C puros no host (`1000` amostras + `20` *warmup* via `CLOCK_MONOTONIC_RAW`: `min=220 ns`, `p50=316 ns`, `p95=407 ns`, `p99=431 ns`, `mean=330.934 ns`).
+2. **Zero alocação dinâmica e conformidade estrita com `WARN_FLAGS` (`-Wstack-usage=1024 -fanalyzer`):** Manter o buffer de amostras (`g_bench_samples_ns[16384]`), as mensagens e o buffer de erro em escopo `static`, ordenar com `heapsort` iterativo $O(N \log N)$ sem recursão, computar média exata por quociente/resto (`mean_q`/`mean_r` imune a *overflow* de `uint64_t`) e percentis *nearest-rank* em aritmética inteira exata passou na primeira compilação com zero avisos e `0` símbolos de *heap* em `nm -u`.
+3. **Política híbrida de *polling* (`--poll-us 0`: 64 iterações `pause` + `sched_yield()`):** Garantiu latência sub-microssegundo sem *syscall* em pares rápidos (hardware Intel/ACRN físico e eco C puro) enquanto cede a CPU prontamente ao emulador QEMU TCG sob WSL2 sem queimar 100% de um núcleo nem introduzir penalidade de `10 ms`.
+
+### O que deu errado (Anti-padrões evitados/corrigidos no M16)
+1. **Risco de condição de corrida no teste determinístico de *mismatch* de payload/tipo:** Invocar `rtos-echo` imediatamente após iniciar `bench` em segundo plano podia fazer o quadro adulterado ser drenado pelo *pre-drain* inicial de `bench`. Aguardar `status.l2r_count >= 2` (confirmando que `bench` concluiu o *pre-drain* e enfileirou sua própria requisição) antes de acionar `rtos-echo` tornou o teste negativo 100% determinístico e livre de corridas.
+2. **Sinal negativo aceito silenciosamente por `strtoul`/`strtoull`:** Em C padrão, `strtoul("-5", ...)` converte silenciosamente para `ULONG_MAX - 4`. Implementar `parse_u64_strict`/`parse_u32_strict` rejeitando sinais (`-`/`+`), espaços iniciais, *overflow* e strings vazias bloqueou todas as entradas CLI inválidas (`--samples 0`, `--samples -5`, `--samples 16385`, `--poll-us -1`, `--timeout-ms 0`) com código de saída `2`.
+
+### Evoluções de Engenharia Aplicadas no M16
+1. **Motor `--mode bench` (+ `--mode rtos-echo-loop`) integrado ao harness CAST-32A e pipeline mestre (`[6o/6]`):** Integração padrão em `scripts/hil_cast32a_stress.py` para `qemu-live` e `acrn-hw` (com fallback opcional `--ivshmem-mode legacy-fork` e métricas em `latency_ns` + `latency_us`), alvos `make ivshmem-bench`/`make m16-test`, suíte dedicada `tests/test_m16_ivshmem_bench.py` (`5/5` testes) e estágio `[6o/6]` em `scripts/build_and_verify.py`, mantendo **zero** edições nos 15 módulos C verificados e **zero** novos desvios em `cppcheck_suppressions.txt`.

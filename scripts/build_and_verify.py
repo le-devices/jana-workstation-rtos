@@ -777,6 +777,20 @@ def stage_m14_studio_v4(log: list[str]) -> str | None:
     return None
 
 
+def stage_m16_ivshmem_bench(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6o/6] Pure-C Zero-fork/exec IVSHMEM Benchmark (--mode bench) & CAST-32A Integration (M16) ===")
+    m16_test = REPO_ROOT / "tests" / "test_m16_ivshmem_bench.py"
+    if not m16_test.exists():
+        log.append("[SKIP] Suite M16 IVSHMEM bench ausente.")
+        return None
+    run_cmd(["python3", "-m", "unittest", "tests/test_m16_ivshmem_bench.py", "-v"], timeout=240, log=log)
+    log.append(
+        f"[PASS] Pure-C Zero-fork/exec IVSHMEM Benchmark (--mode bench + CLOCK_MONOTONIC_RAW + CAST-32A) aprovado ({time.monotonic() - t0:.2f}s)."
+    )
+    return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="JANA RTOS Workstation master build & verification pipeline")
     parser.add_argument(
@@ -951,6 +965,14 @@ def main() -> int:
     finally:
         emit_lines(m14_log)
 
+    m16_log: list[str] = []
+    try:
+        sk_m16 = stage_m16_ivshmem_bench(m16_log)
+        if sk_m16:
+            skipped.append(sk_m16)
+    finally:
+        emit_lines(m16_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -958,14 +980,14 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 15 (v1.7.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 16 (v1.8.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
         print(
-            f"JANA RTOS Workstation Milestone 15 (v1.7.0): 6/6 GATES + STUDIO v4 + RELEASE v1.7.0 + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 STUDIO v4 APROVADOS! "
+            f"JANA RTOS Workstation Milestone 16 (v1.8.0): 6/6 GATES + STUDIO v4 + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 STUDIO v4 + M16 IVSHMEM C-BENCH APROVADOS! "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
     print("========================================================")

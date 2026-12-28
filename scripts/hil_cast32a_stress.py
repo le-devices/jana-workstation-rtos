@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """
-JANA RTOS Workstation — CAST-32A / AMC 20-193 Linux Service VM Stress & WCET/Jitter HIL Harness (Milestone 12).
+JANA RTOS Workstation — CAST-32A / AMC 20-193 Linux Service VM Stress & WCET/Jitter HIL Harness (Milestones 12 / 16).
 @req HLR-SYS-005, HLR-MC-001, HLR-MC-004, HLR-MC-005, HLR-IPC-002, HLR-IPC-003, HLR-SAFE-005
-@llr LLR-IVSHMEM-003, LLR-SMP-001, LLR-SLOT-001
+@llr LLR-IVSHMEM-003, LLR-SMP-001, LLR-SLOT-001, LLR-IDE-008
 
 Runs a 2-phase CAST-32A interference experiment (Phase A: Quiescent Baseline vs.
 Phase B: CPU + Memory/LLC + IVSHMEM stress on the Linux Service VM) against:
   - --target qemu-live : Real live SMP QEMU session running Ring 3 wcet_jitter_bench
   - --target acrn-hw   : Physical Intel/ACRN Service VM (/dev/uio0 + optional vUART)
 
-Reports exact p50/p95/p99/max latency distributions, Ring 3 RDTSC WCET/jitter
-(min/max/avg + preemption jitter), and verifies CAST-32A absence-of-interference invariants.
+Default IVSHMEM measurement uses zero-fork/exec pure-C batch mode (`jana_linux_peer --mode bench`)
+with CLOCK_MONOTONIC_RAW (fallback CLOCK_MONOTONIC), reporting exact p50/p95/p99/max/min/mean/jitter
+in nanoseconds and microseconds, Ring 3 RDTSC WCET/jitter, and CAST-32A invariants.
 """
 
 from __future__ import annotations
@@ -246,6 +247,9 @@ class StressLoadController:
         self._procs.clear()
 
 
+JANA_BENCH_MAX_SAMPLES = 16384
+
+
 def _run_peer(peer_bin: str, args: list[str], allow_empty: bool = False) -> dict[str, Any]:
     proc = subprocess.run([peer_bin, *args], cwd=str(REPO_ROOT), text=True, capture_output=True, timeout=15)
     if proc.returncode != 0:
@@ -260,6 +264,50 @@ def _run_peer(peer_bin: str, args: list[str], allow_empty: bool = False) -> dict
     return json.loads(proc.stdout)
 
 
+def _run_peer_bench(
+    peer_bin: str,
+    dev_path: str,
+    samples: int,
+    phase_tag: str,
+    seq_start: int,
+    msg_type: int = 12,
+    recv_timeout_s: float = 5.0,
+    poll_us: int = 0,
+) -> dict[str, Any]:
+    """Run a single zero-fork/exec pure-C batch benchmark invocation via jana_linux_peer --mode bench."""
+    timeout_ms = max(1, min(600000, int(round(recv_timeout_s * 1000.0))))
+    proc_timeout = max(30.0, min(1800.0, (samples * recv_timeout_s) + 15.0))
+    cmd = [
+        peer_bin,
+        "--dev",
+        dev_path,
+        "--mode",
+        "bench",
+        "--samples",
+        str(samples),
+        "--seq",
+        str(seq_start),
+        "--type",
+        str(msg_type),
+        "--text",
+        phase_tag,
+        "--timeout-ms",
+        str(timeout_ms),
+        "--poll-us",
+        str(poll_us),
+    ]
+    proc = subprocess.run(cmd, cwd=str(REPO_ROOT), text=True, capture_output=True, timeout=proc_timeout)
+    if proc.returncode == 2:
+        raise RuntimeError(f"jana_linux_peer --mode bench invalid arguments (rc=2): {proc.stderr}")
+    stdout = proc.stdout.strip()
+    if not stdout.startswith("{"):
+        raise RuntimeError(f"jana_linux_peer --mode bench failed (rc={proc.returncode}): {proc.stderr}\n{proc.stdout}")
+    parsed = json.loads(stdout)
+    if not isinstance(parsed, dict) or parsed.get("mode") != "bench":
+        raise RuntimeError(f"Unexpected jana_linux_peer --mode bench output: {stdout}")
+    return parsed
+
+
 def _run_ivshmem_phase(
     peer_bin: str,
     dev_path: str,
@@ -268,13 +316,58 @@ def _run_ivshmem_phase(
     seq_start: int,
     msg_type: int = 12,
     recv_timeout_s: float = 5.0,
+    poll_us: int = 0,
+    ivshmem_mode: str = "c-bench",
 ) -> dict[str, Any]:
-    """Execute N IVSHMEM Linux->RTOS->Linux ACK round-trips and record latency stats in microseconds."""
+    """Execute N IVSHMEM Linux->RTOS->Linux ACK round-trips and record latency stats in ns and us."""
     if int(samples) < 1:
         raise ValueError(f"samples must be >= 1 (got {samples})")
+    if int(poll_us) < 0:
+        raise ValueError(f"poll_us must be >= 0 (got {poll_us})")
+    if float(recv_timeout_s) <= 0.0:
+        raise ValueError(f"recv_timeout_s must be > 0 (got {recv_timeout_s})")
+    if ivshmem_mode not in ("c-bench", "legacy-fork"):
+        raise ValueError(f"Unsupported ivshmem_mode: {ivshmem_mode!r}")
     samples = int(samples)
+    poll_us = int(poll_us)
+
+    if ivshmem_mode == "c-bench":
+        if samples > JANA_BENCH_MAX_SAMPLES:
+            raise ValueError(f"samples must be <= {JANA_BENCH_MAX_SAMPLES} in c-bench mode (got {samples})")
+        res = _run_peer_bench(
+            peer_bin=peer_bin,
+            dev_path=dev_path,
+            samples=samples,
+            phase_tag=phase_tag,
+            seq_start=seq_start,
+            msg_type=msg_type,
+            recv_timeout_s=recv_timeout_s,
+            poll_us=poll_us,
+        )
+        first_err = str(res.get("first_error") or "")
+        return {
+            "phase": phase_tag,
+            "measurement_mode": "c-bench",
+            "zero_fork_exec": bool(res.get("zero_fork_exec", True)),
+            "clock": str(res.get("clock") or "CLOCK_MONOTONIC_RAW"),
+            "poll_us": int(res.get("poll_us", poll_us)),
+            "samples_requested": int(res.get("samples_requested", samples)),
+            "samples_succeeded": int(res.get("samples_succeeded", 0)),
+            "drained_stale": int(res.get("drained_stale", 0)),
+            "errors": int(res.get("errors", 0)),
+            "timeouts": int(res.get("timeouts", 0)),
+            "error_details": [first_err] if first_err else [],
+            "rtos_hb_before": int(res.get("rtos_hb_before", 0)),
+            "rtos_hb_after": int(res.get("rtos_hb_after", 0)),
+            "rtos_hb_advanced": bool(res.get("rtos_hb_advanced", False)),
+            "latency_ns": res.get("latency_ns", compute_latency_stats([])),
+            "latency_us": res.get("latency_us", compute_latency_stats([])),
+        }
+
+    latencies_ns: list[float] = []
     latencies_us: list[float] = []
     errors = 0
+    timeouts = 0
     error_details: list[str] = []
 
     st_before = _run_peer(peer_bin, ["--dev", dev_path, "--mode", "status"])
@@ -321,7 +414,8 @@ def _run_ivshmem_phase(
                 continue
             time.sleep(0.01)
         t1 = time.perf_counter_ns()
-        lat_us = (t1 - t0) / 1000.0
+        lat_ns = float(max(0, t1 - t0))
+        lat_us = lat_ns / 1000.0
 
         ok_msg = (
             recv.get("status") == 0
@@ -330,22 +424,31 @@ def _run_ivshmem_phase(
             and recv.get("text") == expected
         )
         if ok_msg:
+            latencies_ns.append(lat_ns)
             latencies_us.append(lat_us)
         else:
             errors += 1
+            if recv.get("status") == -1:
+                timeouts += 1
             error_details.append(f"seq={seq} expected={expected!r} got={recv!r}")
 
     st_after = _run_peer(peer_bin, ["--dev", dev_path, "--mode", "status"])
     return {
         "phase": phase_tag,
+        "measurement_mode": "legacy-fork",
+        "zero_fork_exec": False,
+        "clock": "time.perf_counter_ns",
+        "poll_us": 10000,
         "samples_requested": samples,
         "samples_succeeded": len(latencies_us),
         "drained_stale": drained_stale,
         "errors": errors,
+        "timeouts": timeouts,
         "error_details": error_details[:5],
         "rtos_hb_before": int(st_before.get("rtos_hb", 0)),
         "rtos_hb_after": int(st_after.get("rtos_hb", 0)),
         "rtos_hb_advanced": int(st_after.get("rtos_hb", 0)) > int(st_before.get("rtos_hb", 0)),
+        "latency_ns": compute_latency_stats(latencies_ns),
         "latency_us": compute_latency_stats(latencies_us),
     }
 
@@ -387,13 +490,23 @@ def run_qemu_live_stress(
     max_ivshmem_p99_us: float | None = None,
     max_interference_ratio: float | None = None,
     keep_qemu_running: bool = False,
+    poll_us: int = 0,
+    ivshmem_mode: str = "c-bench",
+    recv_timeout_s: float = 5.0,
 ) -> dict[str, Any]:
     """Run full CAST-32A Baseline vs. Stressed harness against live SMP QEMU + Ring 3 wcet_jitter_bench."""
     if int(samples) < 1:
         raise ValueError(f"samples must be >= 1 (got {samples})")
     if int(cpu_workers) < 0 or int(mem_mb) < 0:
         raise ValueError("cpu_workers and mem_mb must be >= 0")
+    if int(poll_us) < 0:
+        raise ValueError(f"poll_us must be >= 0 (got {poll_us})")
+    if ivshmem_mode not in ("c-bench", "legacy-fork"):
+        raise ValueError(f"Unsupported ivshmem_mode: {ivshmem_mode!r}")
+    if ivshmem_mode == "c-bench" and int(samples) > JANA_BENCH_MAX_SAMPLES:
+        raise ValueError(f"samples must be <= {JANA_BENCH_MAX_SAMPLES} in c-bench mode (got {samples})")
     samples = int(samples)
+    poll_us = int(poll_us)
     deploy_flow.ensure_native_tools_built()
     peer_bin = str(deploy_flow.LINUX_PEER_BIN)
 
@@ -425,7 +538,16 @@ def run_qemu_live_stress(
 
         # Phase A: Quiescent Baseline
         snap_base_start = qemu_live.send_vuart_command("status")
-        base_iv = _run_ivshmem_phase(peer_bin, shm_path, samples=samples, phase_tag="BASE", seq_start=1000)
+        base_iv = _run_ivshmem_phase(
+            peer_bin,
+            shm_path,
+            samples=samples,
+            phase_tag="BASE",
+            seq_start=1000,
+            recv_timeout_s=recv_timeout_s,
+            poll_us=poll_us,
+            ivshmem_mode=ivshmem_mode,
+        )
         time.sleep(max(0.15, settle_s))
         snap_base_end = qemu_live.send_vuart_command("status")
         tl_base = qemu_live.get_live_timeline()
@@ -436,7 +558,16 @@ def run_qemu_live_stress(
         try:
             time.sleep(0.15)
             snap_stress_start = qemu_live.send_vuart_command("status")
-            stress_iv = _run_ivshmem_phase(peer_bin, shm_path, samples=samples, phase_tag="STRS", seq_start=2000)
+            stress_iv = _run_ivshmem_phase(
+                peer_bin,
+                shm_path,
+                samples=samples,
+                phase_tag="STRS",
+                seq_start=2000,
+                recv_timeout_s=recv_timeout_s,
+                poll_us=poll_us,
+                ivshmem_mode=ivshmem_mode,
+            )
             time.sleep(max(0.15, settle_s))
             snap_stress_end = qemu_live.send_vuart_command("status")
             hm_stress = qemu_live.send_vuart_command("hm")
@@ -502,7 +633,7 @@ def run_qemu_live_stress(
             "ok": True,
             "overall_pass": overall_pass,
             "tool": "jana-hil-cast32a-stress",
-            "version": "1.5.0",
+            "version": "1.8.0",
             "target": "qemu-live",
             "environment": "qemu-tcg-emulated",
             "disclaimer": (
@@ -515,6 +646,9 @@ def run_qemu_live_stress(
                 "cpu_workers": cpu_workers,
                 "mem_mb": mem_mb,
                 "stress_cpus": stress_cpus,
+                "ivshmem_mode": ivshmem_mode,
+                "zero_fork_exec": ivshmem_mode == "c-bench",
+                "poll_us": poll_us,
                 "max_ivshmem_p99_us": max_ivshmem_p99_us,
                 "max_interference_ratio": max_interference_ratio,
             },
@@ -545,6 +679,12 @@ def run_qemu_live_stress(
                 "ivshmem_p99_stressed_us": stress_p99,
                 "ivshmem_max_baseline_us": base_max,
                 "ivshmem_max_stressed_us": stress_max,
+                "ivshmem_p50_baseline_ns": base_iv["latency_ns"]["p50"],
+                "ivshmem_p50_stressed_ns": stress_iv["latency_ns"]["p50"],
+                "ivshmem_p99_baseline_ns": base_iv["latency_ns"]["p99"],
+                "ivshmem_p99_stressed_ns": stress_iv["latency_ns"]["p99"],
+                "ivshmem_max_baseline_ns": base_iv["latency_ns"]["max"],
+                "ivshmem_max_stressed_ns": stress_iv["latency_ns"]["max"],
                 "p99_ratio": p99_ratio,
                 "max_ratio": max_ratio,
                 "sla_notes": sla_notes,
@@ -566,25 +706,53 @@ def run_acrn_hw_stress(
     vuart_tcp: str | None = None,
     max_ivshmem_p99_us: float | None = None,
     max_interference_ratio: float | None = None,
+    poll_us: int = 0,
+    ivshmem_mode: str = "c-bench",
+    recv_timeout_s: float = 5.0,
 ) -> dict[str, Any]:
     """Run CAST-32A stress harness on a physical Intel/ACRN Linux Service VM (/dev/uio0)."""
     if int(samples) < 1:
         raise ValueError(f"samples must be >= 1 (got {samples})")
     if int(cpu_workers) < 0 or int(mem_mb) < 0:
         raise ValueError("cpu_workers and mem_mb must be >= 0")
+    if int(poll_us) < 0:
+        raise ValueError(f"poll_us must be >= 0 (got {poll_us})")
+    if ivshmem_mode not in ("c-bench", "legacy-fork"):
+        raise ValueError(f"Unsupported ivshmem_mode: {ivshmem_mode!r}")
+    if ivshmem_mode == "c-bench" and int(samples) > JANA_BENCH_MAX_SAMPLES:
+        raise ValueError(f"samples must be <= {JANA_BENCH_MAX_SAMPLES} in c-bench mode (got {samples})")
     samples = int(samples)
+    poll_us = int(poll_us)
     deploy_flow.ensure_native_tools_built()
     peer_bin = str(deploy_flow.LINUX_PEER_BIN)
     if not pathlib.Path(uio_dev).exists():
         raise FileNotFoundError(f"ACRN IVSHMEM device not found: {uio_dev}")
 
-    base_iv = _run_ivshmem_phase(peer_bin, uio_dev, samples=samples, phase_tag="HWB", seq_start=5000)
+    base_iv = _run_ivshmem_phase(
+        peer_bin,
+        uio_dev,
+        samples=samples,
+        phase_tag="HWB",
+        seq_start=5000,
+        recv_timeout_s=recv_timeout_s,
+        poll_us=poll_us,
+        ivshmem_mode=ivshmem_mode,
+    )
 
     stress = StressLoadController(cpu_workers=cpu_workers, mem_mb=mem_mb, stress_cpus=stress_cpus)
     stress.start()
     try:
         time.sleep(0.25)
-        stress_iv = _run_ivshmem_phase(peer_bin, uio_dev, samples=samples, phase_tag="HWS", seq_start=6000)
+        stress_iv = _run_ivshmem_phase(
+            peer_bin,
+            uio_dev,
+            samples=samples,
+            phase_tag="HWS",
+            seq_start=6000,
+            recv_timeout_s=recv_timeout_s,
+            poll_us=poll_us,
+            ivshmem_mode=ivshmem_mode,
+        )
     finally:
         stress.stop()
 
@@ -632,7 +800,7 @@ def run_acrn_hw_stress(
         "ok": True,
         "overall_pass": all(invariants.values()),
         "tool": "jana-hil-cast32a-stress",
-        "version": "1.5.0",
+        "version": "1.8.0",
         "target": "acrn-hw",
         "environment": "acrn-physical-hardware",
         "uio_dev": uio_dev,
@@ -641,6 +809,9 @@ def run_acrn_hw_stress(
             "cpu_workers": cpu_workers,
             "mem_mb": mem_mb,
             "stress_cpus": stress_cpus,
+            "ivshmem_mode": ivshmem_mode,
+            "zero_fork_exec": ivshmem_mode == "c-bench",
+            "poll_us": poll_us,
             "max_ivshmem_p99_us": max_ivshmem_p99_us,
             "max_interference_ratio": max_interference_ratio,
         },
@@ -653,6 +824,12 @@ def run_acrn_hw_stress(
             "ivshmem_p99_stressed_us": stress_p99,
             "ivshmem_max_baseline_us": base_max,
             "ivshmem_max_stressed_us": stress_max,
+            "ivshmem_p50_baseline_ns": base_iv["latency_ns"]["p50"],
+            "ivshmem_p50_stressed_ns": stress_iv["latency_ns"]["p50"],
+            "ivshmem_p99_baseline_ns": base_iv["latency_ns"]["p99"],
+            "ivshmem_p99_stressed_ns": stress_iv["latency_ns"]["p99"],
+            "ivshmem_max_baseline_ns": base_iv["latency_ns"]["max"],
+            "ivshmem_max_stressed_ns": stress_iv["latency_ns"]["max"],
             "p99_ratio": p99_ratio,
             "max_ratio": max_ratio,
             "sla_notes": sla_notes,
@@ -662,22 +839,27 @@ def run_acrn_hw_stress(
 
 
 def render_markdown_report(report: dict[str, Any]) -> str:
-    b_lat = report["baseline"]["ivshmem"]["latency_us"]
-    s_lat = report["stressed"]["ivshmem"]["latency_us"]
+    b_iv = report["baseline"]["ivshmem"]
+    s_iv = report["stressed"]["ivshmem"]
+    b_lat = b_iv["latency_us"]
+    s_lat = s_iv["latency_us"]
     summary = report["interference_summary"]
+    meas_mode = b_iv.get("measurement_mode", report["config"].get("ivshmem_mode", "c-bench"))
+    clock_name = b_iv.get("clock", "CLOCK_MONOTONIC_RAW")
     lines = [
         "<!-- SPDX-License-Identifier: Apache-2.0 -->",
         f"# JANA RTOS Workstation — CAST-32A / AMC 20-193 Stress & WCET/Jitter Report ({'PASS' if report['overall_pass'] else 'FAIL'})",
         "",
         f"- **Target / Environment:** `{report['target']}` (`{report['environment']}`)",
+        f"- **IVSHMEM Measurement Engine:** `{meas_mode}` (`zero_fork_exec={b_iv.get('zero_fork_exec', True)}`, `clock={clock_name}`, `poll_us={b_iv.get('poll_us', 0)}`)",
         f"- **Load Config:** `samples={report['config']['samples_per_phase']}`, `cpu_workers={report['config']['cpu_workers']}`, `mem_mb={report['config']['mem_mb']} MiB`, `stress_cpus={report['config']['stress_cpus']}`",
         "",
         "## IVSHMEM Round-Trip Latency (Linux Service VM <-> JANA RTOS)",
         "",
-        "| Phase | Samples | Errors | Min (us) | p50 (us) | p95 (us) | p99 (us) | Max (us) |",
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        f"| **Baseline** | {b_lat['count']} | {report['baseline']['ivshmem']['errors']} | {b_lat['min']} | {b_lat['p50']} | {b_lat['p95']} | {b_lat['p99']} | {b_lat['max']} |",
-        f"| **Stressed** | {s_lat['count']} | {report['stressed']['ivshmem']['errors']} | {s_lat['min']} | {s_lat['p50']} | {s_lat['p95']} | {s_lat['p99']} | {s_lat['max']} |",
+        "| Phase | Samples | Errors | Min (us) | p50 (us) | p95 (us) | p99 (us) | Max (us) | Mean (us) | Jitter (us) |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        f"| **Baseline** | {b_lat['count']} | {b_iv['errors']} | {b_lat['min']} | {b_lat['p50']} | {b_lat['p95']} | {b_lat['p99']} | {b_lat['max']} | {b_lat['mean']} | {b_lat['jitter']} |",
+        f"| **Stressed** | {s_lat['count']} | {s_iv['errors']} | {s_lat['min']} | {s_lat['p50']} | {s_lat['p95']} | {s_lat['p99']} | {s_lat['max']} | {s_lat['mean']} | {s_lat['jitter']} |",
         "",
         f"- **Interference Ratio:** `p99_ratio={summary['p99_ratio']}x`, `max_ratio={summary['max_ratio']}x`",
         "",
@@ -710,6 +892,18 @@ def main() -> int:
     parser.add_argument("--cpu-workers", type=int, default=1, help="Number of Service VM CPU stress worker processes")
     parser.add_argument("--mem-mb", type=int, default=4, help="Memory/LLC thrash buffer size in MiB (0 disables)")
     parser.add_argument("--stress-cpus", default=None, help="Optional Linux CPU affinity list for stress workers (e.g. '0,1')")
+    parser.add_argument(
+        "--ivshmem-mode",
+        choices=["c-bench", "legacy-fork"],
+        default="c-bench",
+        help="IVSHMEM measurement engine: zero-fork/exec pure-C batch (c-bench, default) or legacy per-sample fork",
+    )
+    parser.add_argument(
+        "--poll-us",
+        type=int,
+        default=0,
+        help="Empty-ring poll interval in microseconds for c-bench mode (0 = low-latency spin+yield)",
+    )
     parser.add_argument("--max-ivshmem-p99-us", type=float, default=None, help="Optional hard SLA ceiling for stressed p99 (us)")
     parser.add_argument("--max-interference-ratio", type=float, default=None, help="Optional hard SLA ceiling for stressed/baseline p99 ratio")
     parser.add_argument("--keep-qemu", action="store_true", help="Keep qemu-live running after harness completes")
@@ -724,8 +918,12 @@ def main() -> int:
 
     if args.samples < 1:
         parser.error("--samples must be >= 1")
+    if args.ivshmem_mode == "c-bench" and args.samples > JANA_BENCH_MAX_SAMPLES:
+        parser.error(f"--samples must be <= {JANA_BENCH_MAX_SAMPLES} in c-bench mode")
     if args.cpu_workers < 0 or args.mem_mb < 0:
         parser.error("--cpu-workers and --mem-mb must be >= 0")
+    if args.poll_us < 0:
+        parser.error("--poll-us must be >= 0")
 
     if args.target == "qemu-live":
         report = run_qemu_live_stress(
@@ -736,6 +934,8 @@ def main() -> int:
             max_ivshmem_p99_us=args.max_ivshmem_p99_us,
             max_interference_ratio=args.max_interference_ratio,
             keep_qemu_running=args.keep_qemu,
+            poll_us=args.poll_us,
+            ivshmem_mode=args.ivshmem_mode,
         )
     else:
         report = run_acrn_hw_stress(
@@ -747,6 +947,8 @@ def main() -> int:
             vuart_tcp=args.vuart_tcp,
             max_ivshmem_p99_us=args.max_ivshmem_p99_us,
             max_interference_ratio=args.max_interference_ratio,
+            poll_us=args.poll_us,
+            ivshmem_mode=args.ivshmem_mode,
         )
 
     if args.out_json:
@@ -764,8 +966,9 @@ def main() -> int:
     else:
         s = report["interference_summary"]
         w = (report["stressed"].get("wcet_rdtsc") or {})
+        m = report["config"].get("ivshmem_mode", "c-bench")
         print(
-            f"[HIL-CAST32A] {'PASS' if report['overall_pass'] else 'FAIL'} | target={report['target']} | "
+            f"[HIL-CAST32A] {'PASS' if report['overall_pass'] else 'FAIL'} | target={report['target']} | mode={m} | "
             f"base_p50={s['ivshmem_p50_baseline_us']}us p99={s['ivshmem_p99_baseline_us']}us max={s['ivshmem_max_baseline_us']}us | "
             f"stress_p50={s['ivshmem_p50_stressed_us']}us p99={s['ivshmem_p99_stressed_us']}us max={s['ivshmem_max_stressed_us']}us | "
             f"ratio_p99={s['p99_ratio']}x"

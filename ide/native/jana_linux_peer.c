@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -17,14 +18,50 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "jana/ivshmem_ipc.h"
 
-#define JANA_PEER_MSG_TYPE_DEFAULT 1U
-#define JANA_PEER_BYTE_SHIFT       8U
+#define JANA_PEER_MSG_TYPE_DEFAULT   1U
+#define JANA_PEER_BYTE_SHIFT         8U
+#define JANA_BENCH_MAX_SAMPLES       16384U
+#define JANA_BENCH_DEFAULT_SAMPLES   100U
+#define JANA_BENCH_DEFAULT_TIMEOUTMS 5000U
+#define JANA_BENCH_MAX_TIMEOUTMS     600000U
+#define JANA_BENCH_MAX_POLL_US       1000000U
+#define JANA_BENCH_MAX_WARMUP        1024U
+#define JANA_BENCH_MAX_DRAIN         64U
+#define JANA_BENCH_SPIN_PAUSE_LIMIT  64U
+#define JANA_NS_PER_US               1000.0
+#define JANA_NS_PER_MS               1000000ULL
+#define JANA_NS_PER_SEC              1000000000ULL
 
 static jana_ivshmem_msg_t g_msg;
+static jana_ivshmem_msg_t g_rx_msg;
+static uint64_t g_bench_samples_ns[JANA_BENCH_MAX_SAMPLES];
+static char g_bench_first_err[192];
+
+typedef struct {
+    uint32_t samples;
+    uint32_t warmup;
+    uint32_t timeout_ms;
+    uint32_t poll_us;
+    uint32_t msg_type;
+    uint64_t seq_start;
+    const char *phase_tag;
+} jana_bench_cfg_t;
+
+typedef struct {
+    uint32_t count;
+    uint64_t min_ns;
+    uint64_t p50_ns;
+    uint64_t p95_ns;
+    uint64_t p99_ns;
+    uint64_t max_ns;
+    uint64_t jitter_ns;
+    double mean_ns;
+} jana_bench_stats_t;
 
 static void print_json_escaped(const char *s, size_t len)
 {
@@ -137,13 +174,535 @@ static void unmap_ivshmem_region(jana_ivshmem_wire_t *wire, int fd)
     }
 }
 
+static bool parse_u64_strict(const char *s, int base, uint64_t *out)
+{
+    char *endp = NULL;
+    unsigned long long parsed = 0ULL;
+
+    if ((s == NULL) || (s[0] == '\0') || (out == NULL)) {
+        return false;
+    }
+    if ((s[0] == '-') || (s[0] == '+') || (s[0] == ' ') || (s[0] == '\t')) {
+        return false;
+    }
+    errno = 0;
+    parsed = strtoull(s, &endp, base);
+    if ((errno != 0) || (endp == s) || (*endp != '\0')) {
+        return false;
+    }
+    *out = (uint64_t)parsed;
+    return true;
+}
+
+static bool parse_u32_strict(const char *s, int base, uint32_t min_val, uint32_t max_val, uint32_t *out)
+{
+    uint64_t val = 0ULL;
+    if (!parse_u64_strict(s, base, &val)) {
+        return false;
+    }
+    if ((val < (uint64_t)min_val) || (val > (uint64_t)max_val)) {
+        return false;
+    }
+    *out = (uint32_t)val;
+    return true;
+}
+
+static uint64_t wire_load_u64(const uint64_t *ptr)
+{
+    return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
+}
+
+static void wire_store_u32(uint32_t *ptr, uint32_t val)
+{
+    __atomic_store_n(ptr, val, __ATOMIC_RELEASE);
+}
+
+static void wire_inc_u64(uint64_t *ptr)
+{
+    uint64_t cur = __atomic_load_n(ptr, __ATOMIC_RELAXED);
+    if (cur < UINT64_MAX) {
+        __atomic_store_n(ptr, cur + 1ULL, __ATOMIC_RELEASE);
+    }
+}
+
+static int bench_clock_now_ns(uint64_t *out_ns, const char **out_clock_name)
+{
+    struct timespec ts;
+    int rc = -1;
+
+#ifdef CLOCK_MONOTONIC_RAW
+    rc = clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+    if (rc == 0) {
+        if (out_clock_name != NULL) {
+            *out_clock_name = "CLOCK_MONOTONIC_RAW";
+        }
+    } else
+#endif
+    {
+        rc = clock_gettime(CLOCK_MONOTONIC, &ts);
+        if ((rc == 0) && (out_clock_name != NULL)) {
+            *out_clock_name = "CLOCK_MONOTONIC";
+        }
+    }
+
+    if ((rc != 0) || (ts.tv_sec < 0) || (ts.tv_nsec < 0)) {
+        return -1;
+    }
+
+    *out_ns = ((uint64_t)ts.tv_sec * JANA_NS_PER_SEC) + (uint64_t)ts.tv_nsec;
+    return 0;
+}
+
+static void bench_cpu_pause(void)
+{
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#else
+    (void)sched_yield();
+#endif
+}
+
+static void bench_sleep_us(uint32_t us)
+{
+    struct timespec req;
+    req.tv_sec = (time_t)(us / 1000000U);
+    req.tv_nsec = (long)((us % 1000000U) * 1000U);
+    (void)nanosleep(&req, NULL);
+}
+
+static void bench_wait_poll(uint32_t poll_us, uint32_t spin_iter)
+{
+    if (poll_us > 0U) {
+        bench_sleep_us(poll_us);
+    } else if (spin_iter < JANA_BENCH_SPIN_PAUSE_LIMIT) {
+        bench_cpu_pause();
+    } else {
+        (void)sched_yield();
+    }
+}
+
+static void bench_sift_down(uint64_t *arr, uint32_t start, uint32_t end)
+{
+    uint32_t root = start;
+
+    while (root < end) {
+        uint32_t left = (2U * root) + 1U;
+        uint32_t swap_idx = root;
+
+        if (left >= end) {
+            break;
+        }
+        if (arr[swap_idx] < arr[left]) {
+            swap_idx = left;
+        }
+        if (((left + 1U) < end) && (arr[swap_idx] < arr[left + 1U])) {
+            swap_idx = left + 1U;
+        }
+        if (swap_idx == root) {
+            break;
+        }
+        {
+            uint64_t tmp = arr[root];
+            arr[root] = arr[swap_idx];
+            arr[swap_idx] = tmp;
+        }
+        root = swap_idx;
+    }
+}
+
+static void bench_heapsort_u64(uint64_t *arr, uint32_t n)
+{
+    uint32_t i = 0U;
+
+    if (n < 2U) {
+        return;
+    }
+
+    i = n / 2U;
+    while (i > 0U) {
+        i -= 1U;
+        bench_sift_down(arr, i, n);
+    }
+
+    i = n - 1U;
+    while (i > 0U) {
+        uint64_t tmp = arr[0];
+        arr[0] = arr[i];
+        arr[i] = tmp;
+        bench_sift_down(arr, 0U, i);
+        i -= 1U;
+    }
+}
+
+static uint64_t bench_percentile_ns(const uint64_t *sorted, uint32_t n, uint32_t pct)
+{
+    uint64_t num = 0ULL;
+    uint64_t rank = 0ULL;
+    uint32_t idx = 0U;
+
+    if (n == 0U) {
+        return 0ULL;
+    }
+    num = ((uint64_t)pct * (uint64_t)n) + 99ULL;
+    rank = num / 100ULL;
+    if (rank == 0ULL) {
+        idx = 0U;
+    } else if (rank >= (uint64_t)n) {
+        idx = n - 1U;
+    } else {
+        idx = (uint32_t)(rank - 1ULL);
+    }
+    return sorted[idx];
+}
+
+static double bench_mean_ns(const uint64_t *sorted, uint32_t n)
+{
+    uint64_t mean_q = 0ULL;
+    uint64_t mean_r = 0ULL;
+    uint32_t i = 0U;
+
+    if (n == 0U) {
+        return 0.0;
+    }
+    for (i = 0U; i < n; i++) {
+        uint64_t v = sorted[i];
+        mean_q += v / (uint64_t)n;
+        mean_r += v % (uint64_t)n;
+        if (mean_r >= (uint64_t)n) {
+            mean_q += mean_r / (uint64_t)n;
+            mean_r = mean_r % (uint64_t)n;
+        }
+    }
+    return (double)mean_q + ((double)mean_r / (double)n);
+}
+
+static void bench_compute_stats(uint64_t *samples, uint32_t n, jana_bench_stats_t *out)
+{
+    (void)memset(out, 0, sizeof(*out));
+    out->count = n;
+    if (n == 0U) {
+        return;
+    }
+    bench_heapsort_u64(samples, n);
+    out->min_ns = samples[0];
+    out->p50_ns = bench_percentile_ns(samples, n, 50U);
+    out->p95_ns = bench_percentile_ns(samples, n, 95U);
+    out->p99_ns = bench_percentile_ns(samples, n, 99U);
+    out->max_ns = samples[n - 1U];
+    out->jitter_ns = out->max_ns - out->min_ns;
+    out->mean_ns = bench_mean_ns(samples, n);
+}
+
+static void bench_record_err(const char *msg)
+{
+    if (g_bench_first_err[0] == '\0') {
+        (void)snprintf(g_bench_first_err, sizeof(g_bench_first_err), "%s", msg);
+    }
+}
+
+static bool bench_roundtrip_one(jana_ivshmem_wire_t *wire,
+                                uint64_t seq,
+                                uint32_t msg_type,
+                                const char *payload,
+                                uint64_t timeout_ns,
+                                uint32_t poll_us,
+                                uint32_t *drained_stale,
+                                uint32_t *timeouts,
+                                uint64_t *out_lat_ns,
+                                const char **out_clock_name)
+{
+    char expected[JANA_IVSHMEM_IPC_MAX_BYTES + 1U];
+    char decoded[JANA_IVSHMEM_IPC_MAX_BYTES + 1U];
+    uint64_t t0 = 0ULL;
+    uint64_t t1 = 0ULL;
+    uint64_t now_ns = 0ULL;
+    uint32_t spin = 0U;
+    jana_status_t st = JANA_OK;
+
+    (void)memset(expected, 0, sizeof(expected));
+    (void)memset(decoded, 0, sizeof(decoded));
+    (void)snprintf(expected, sizeof(expected), "ACK:%.28s", payload);
+    pack_text_to_msg(payload, msg_type, seq, &g_msg);
+
+    if (bench_clock_now_ns(&t0, out_clock_name) != 0) {
+        bench_record_err("clock_gettime failed");
+        return false;
+    }
+
+    spin = 0U;
+    for (;;) {
+        st = jana_ivshmem_send(wire, JANA_IVSHMEM_DIR_LINUX_TO_RTOS, &g_msg);
+        if (st == JANA_OK) {
+            break;
+        }
+        if (st != JANA_ERR_OVERFLOW) {
+            if (g_bench_first_err[0] == '\0') {
+                (void)snprintf(g_bench_first_err, sizeof(g_bench_first_err),
+                               "send failed seq=%" PRIu64 " status=%u", seq, (unsigned int)st);
+            }
+            return false;
+        }
+        if ((bench_clock_now_ns(&now_ns, NULL) == 0) && (now_ns >= t0) && ((now_ns - t0) >= timeout_ns)) {
+            *timeouts += 1U;
+            if (g_bench_first_err[0] == '\0') {
+                (void)snprintf(g_bench_first_err, sizeof(g_bench_first_err),
+                               "send overflow timeout seq=%" PRIu64, seq);
+            }
+            return false;
+        }
+        bench_wait_poll(poll_us, spin);
+        if (spin < UINT32_MAX) {
+            spin += 1U;
+        }
+    }
+
+    spin = 0U;
+    for (;;) {
+        st = jana_ivshmem_recv(wire, JANA_IVSHMEM_DIR_RTOS_TO_LINUX, &g_rx_msg);
+        if (st == JANA_OK) {
+            if (g_rx_msg.seq == seq) {
+                if (bench_clock_now_ns(&t1, NULL) != 0) {
+                    bench_record_err("clock_gettime failed after recv");
+                    return false;
+                }
+                unpack_msg_to_text(&g_rx_msg, decoded, sizeof(decoded));
+                if ((g_rx_msg.msg_type != msg_type) || (strcmp(decoded, expected) != 0)) {
+                    if (g_bench_first_err[0] == '\0') {
+                        (void)snprintf(g_bench_first_err, sizeof(g_bench_first_err),
+                                       "mismatch seq=%" PRIu64 " type=%u expected=%s got=%s",
+                                       seq, g_rx_msg.msg_type, expected, decoded);
+                    }
+                    return false;
+                }
+                *out_lat_ns = (t1 >= t0) ? (t1 - t0) : 0ULL;
+                return true;
+            }
+            *drained_stale += 1U;
+            spin = 0U;
+            continue;
+        }
+        if (st != JANA_ERR_EMPTY) {
+            if (g_bench_first_err[0] == '\0') {
+                (void)snprintf(g_bench_first_err, sizeof(g_bench_first_err),
+                               "recv failed seq=%" PRIu64 " status=%u", seq, (unsigned int)st);
+            }
+            return false;
+        }
+        if ((bench_clock_now_ns(&now_ns, NULL) == 0) && (now_ns >= t0) && ((now_ns - t0) >= timeout_ns)) {
+            *timeouts += 1U;
+            if (g_bench_first_err[0] == '\0') {
+                (void)snprintf(g_bench_first_err, sizeof(g_bench_first_err),
+                               "recv timeout seq=%" PRIu64 " expected=%s", seq, expected);
+            }
+            return false;
+        }
+        bench_wait_poll(poll_us, spin);
+        if (spin < UINT32_MAX) {
+            spin += 1U;
+        }
+    }
+}
+
+static int run_bench_mode(jana_ivshmem_wire_t *wire, const jana_bench_cfg_t *cfg)
+{
+    jana_status_t vst = jana_ivshmem_wire_validate(wire);
+    const char *clock_name = "CLOCK_MONOTONIC";
+    uint64_t rtos_hb_before = 0ULL;
+    uint64_t rtos_hb_after = 0ULL;
+    uint64_t timeout_ns = (uint64_t)cfg->timeout_ms * JANA_NS_PER_MS;
+    uint32_t drained_stale = 0U;
+    uint32_t errors = 0U;
+    uint32_t timeouts = 0U;
+    uint32_t succeeded = 0U;
+    uint32_t idx = 0U;
+    uint64_t warm_base = 0ULL;
+    jana_bench_stats_t stats;
+
+    (void)memset(g_bench_first_err, 0, sizeof(g_bench_first_err));
+    (void)memset(&stats, 0, sizeof(stats));
+
+    {
+        uint64_t probe_ns = 0ULL;
+        (void)bench_clock_now_ns(&probe_ns, &clock_name);
+    }
+
+    if (vst != JANA_OK) {
+        bench_record_err("IVSHMEM wire not initialized or invalid");
+        printf("{\"mode\": \"bench\", \"status\": %u, \"zero_fork_exec\": true, \"clock\": \"%s\", \"phase\": ",
+               (unsigned int)vst, clock_name);
+        print_json_escaped(cfg->phase_tag, strlen(cfg->phase_tag));
+        printf(", \"samples_requested\": %" PRIu32 ", \"samples_succeeded\": 0, \"warmup_samples\": %" PRIu32
+               ", \"poll_us\": %" PRIu32 ", \"timeout_ms\": %" PRIu32
+               ", \"drained_stale\": 0, \"errors\": 1, \"timeouts\": 0, \"first_error\": ",
+               cfg->samples, cfg->warmup, cfg->poll_us, cfg->timeout_ms);
+        print_json_escaped(g_bench_first_err, sizeof(g_bench_first_err));
+        printf(", \"rtos_hb_before\": 0, \"rtos_hb_after\": 0, \"rtos_hb_advanced\": false, "
+               "\"latency_ns\": {\"count\": 0, \"min\": 0, \"p50\": 0, \"p95\": 0, \"p99\": 0, \"max\": 0, \"mean\": 0.000, \"jitter\": 0}, "
+               "\"latency_us\": {\"count\": 0, \"min\": 0.000, \"p50\": 0.000, \"p95\": 0.000, \"p99\": 0.000, \"max\": 0.000, \"mean\": 0.000, \"jitter\": 0.000}}\n");
+        return 1;
+    }
+
+    rtos_hb_before = wire_load_u64(&wire->rtos_heartbeat);
+    wire_store_u32(&wire->linux_ready, 1U);
+    wire_inc_u64(&wire->linux_heartbeat);
+
+    for (idx = 0U; idx < JANA_BENCH_MAX_DRAIN; idx++) {
+        if (jana_ivshmem_recv(wire, JANA_IVSHMEM_DIR_RTOS_TO_LINUX, &g_rx_msg) != JANA_OK) {
+            break;
+        }
+        drained_stale += 1U;
+    }
+
+    warm_base = (cfg->seq_start >= 0xFFFFFFFF00000000ULL) ? 1ULL : 0xFFFFFFFF00000000ULL;
+    for (idx = 0U; idx < cfg->warmup; idx++) {
+        char payload[JANA_IVSHMEM_IPC_MAX_BYTES + 1U];
+        uint64_t dummy_ns = 0ULL;
+        (void)memset(payload, 0, sizeof(payload));
+        (void)snprintf(payload, sizeof(payload), "WARM_%04" PRIu32, idx);
+        if (!bench_roundtrip_one(wire, warm_base + (uint64_t)idx, cfg->msg_type, payload,
+                                 timeout_ns, cfg->poll_us, &drained_stale, &timeouts, &dummy_ns, &clock_name)) {
+            errors += 1U;
+            break;
+        }
+    }
+
+    if (errors == 0U) {
+        for (idx = 0U; idx < cfg->samples; idx++) {
+            char payload[JANA_IVSHMEM_IPC_MAX_BYTES + 1U];
+            uint64_t lat_ns = 0ULL;
+            uint64_t seq = cfg->seq_start + (uint64_t)idx;
+
+            (void)memset(payload, 0, sizeof(payload));
+            (void)snprintf(payload, sizeof(payload), "%.20s_%03" PRIu32, cfg->phase_tag, idx);
+
+            if (bench_roundtrip_one(wire, seq, cfg->msg_type, payload,
+                                    timeout_ns, cfg->poll_us, &drained_stale, &timeouts, &lat_ns, &clock_name)) {
+                if (succeeded < JANA_BENCH_MAX_SAMPLES) {
+                    g_bench_samples_ns[succeeded] = lat_ns;
+                    succeeded += 1U;
+                }
+            } else {
+                errors += 1U;
+            }
+        }
+    }
+
+    rtos_hb_after = wire_load_u64(&wire->rtos_heartbeat);
+    bench_compute_stats(g_bench_samples_ns, succeeded, &stats);
+
+    {
+        bool ok_all = (errors == 0U) && (succeeded == cfg->samples);
+        bool hb_adv = (rtos_hb_after > rtos_hb_before);
+        printf("{\"mode\": \"bench\", \"status\": %u, \"zero_fork_exec\": true, \"clock\": \"%s\", \"phase\": ",
+               ok_all ? 0U : 1U, clock_name);
+        print_json_escaped(cfg->phase_tag, strlen(cfg->phase_tag));
+        printf(", \"samples_requested\": %" PRIu32 ", \"samples_succeeded\": %" PRIu32
+               ", \"warmup_samples\": %" PRIu32 ", \"poll_us\": %" PRIu32 ", \"timeout_ms\": %" PRIu32
+               ", \"drained_stale\": %" PRIu32 ", \"errors\": %" PRIu32 ", \"timeouts\": %" PRIu32
+               ", \"first_error\": ",
+               cfg->samples, succeeded, cfg->warmup, cfg->poll_us, cfg->timeout_ms,
+               drained_stale, errors, timeouts);
+        print_json_escaped(g_bench_first_err, sizeof(g_bench_first_err));
+        printf(", \"rtos_hb_before\": %" PRIu64 ", \"rtos_hb_after\": %" PRIu64
+               ", \"rtos_hb_advanced\": %s, "
+               "\"latency_ns\": {\"count\": %" PRIu32 ", \"min\": %" PRIu64 ", \"p50\": %" PRIu64
+               ", \"p95\": %" PRIu64 ", \"p99\": %" PRIu64 ", \"max\": %" PRIu64
+               ", \"mean\": %.3f, \"jitter\": %" PRIu64 "}, "
+               "\"latency_us\": {\"count\": %" PRIu32 ", \"min\": %.3f, \"p50\": %.3f"
+               ", \"p95\": %.3f, \"p99\": %.3f, \"max\": %.3f, \"mean\": %.3f, \"jitter\": %.3f}}\n",
+               rtos_hb_before, rtos_hb_after, hb_adv ? "true" : "false",
+               stats.count, stats.min_ns, stats.p50_ns, stats.p95_ns, stats.p99_ns, stats.max_ns,
+               stats.mean_ns, stats.jitter_ns,
+               stats.count,
+               (double)stats.min_ns / JANA_NS_PER_US,
+               (double)stats.p50_ns / JANA_NS_PER_US,
+               (double)stats.p95_ns / JANA_NS_PER_US,
+               (double)stats.p99_ns / JANA_NS_PER_US,
+               (double)stats.max_ns / JANA_NS_PER_US,
+               stats.mean_ns / JANA_NS_PER_US,
+               (double)stats.jitter_ns / JANA_NS_PER_US);
+        return ok_all ? 0 : 1;
+    }
+}
+
+static int run_rtos_echo_loop_mode(jana_ivshmem_wire_t *wire, uint32_t samples, uint32_t timeout_ms, uint32_t poll_us)
+{
+    char in_text[JANA_IVSHMEM_IPC_MAX_BYTES + 1U];
+    char out_text[JANA_IVSHMEM_IPC_MAX_BYTES + 1U];
+    uint64_t timeout_ns = (uint64_t)timeout_ms * JANA_NS_PER_MS;
+    uint64_t wait_start_ns = 0ULL;
+    uint64_t now_ns = 0ULL;
+    uint32_t echoed = 0U;
+    uint32_t spin = 0U;
+    jana_status_t vst = jana_ivshmem_wire_validate(wire);
+
+    if (vst != JANA_OK) {
+        printf("{\"mode\": \"rtos-echo-loop\", \"status\": %u, \"echoed\": 0, \"rtos_hb\": 0}\n",
+               (unsigned int)vst);
+        return 1;
+    }
+
+    (void)bench_clock_now_ns(&wait_start_ns, NULL);
+
+    while (echoed < samples) {
+        jana_status_t rx_st = jana_ivshmem_recv(wire, JANA_IVSHMEM_DIR_LINUX_TO_RTOS, &g_msg);
+        if (rx_st == JANA_OK) {
+            jana_status_t tx_st = JANA_OK;
+            (void)memset(in_text, 0, sizeof(in_text));
+            (void)memset(out_text, 0, sizeof(out_text));
+            unpack_msg_to_text(&g_msg, in_text, sizeof(in_text));
+            (void)snprintf(out_text, sizeof(out_text), "ACK:%.28s", in_text);
+            pack_text_to_msg(out_text, g_msg.msg_type, g_msg.seq, &g_msg);
+            (void)jana_ivshmem_pulse_heartbeat(wire);
+            tx_st = jana_ivshmem_send(wire, JANA_IVSHMEM_DIR_RTOS_TO_LINUX, &g_msg);
+            if (tx_st != JANA_OK) {
+                printf("{\"mode\": \"rtos-echo-loop\", \"status\": %u, \"echoed\": %" PRIu32
+                       ", \"rtos_hb\": %" PRIu64 "}\n",
+                       (unsigned int)tx_st, echoed, wire_load_u64(&wire->rtos_heartbeat));
+                return 1;
+            }
+            echoed += 1U;
+            spin = 0U;
+            (void)bench_clock_now_ns(&wait_start_ns, NULL);
+            continue;
+        }
+        if (rx_st != JANA_ERR_EMPTY) {
+            printf("{\"mode\": \"rtos-echo-loop\", \"status\": %u, \"echoed\": %" PRIu32
+                   ", \"rtos_hb\": %" PRIu64 "}\n",
+                   (unsigned int)rx_st, echoed, wire_load_u64(&wire->rtos_heartbeat));
+            return 1;
+        }
+        if ((bench_clock_now_ns(&now_ns, NULL) == 0) && (now_ns >= wait_start_ns) &&
+            ((now_ns - wait_start_ns) >= timeout_ns)) {
+            printf("{\"mode\": \"rtos-echo-loop\", \"status\": 1, \"echoed\": %" PRIu32
+                   ", \"samples_requested\": %" PRIu32 ", \"timeout\": true, \"rtos_hb\": %" PRIu64 "}\n",
+                   echoed, samples, wire_load_u64(&wire->rtos_heartbeat));
+            return 1;
+        }
+        bench_wait_poll(poll_us, spin);
+        if (spin < UINT32_MAX) {
+            spin += 1U;
+        }
+    }
+
+    printf("{\"mode\": \"rtos-echo-loop\", \"status\": 0, \"echoed\": %" PRIu32
+           ", \"samples_requested\": %" PRIu32 ", \"timeout\": false, \"rtos_hb\": %" PRIu64 "}\n",
+           echoed, samples, wire_load_u64(&wire->rtos_heartbeat));
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *dev_path = NULL;
     const char *mode = NULL;
     const char *text = "PING_FROM_LINUX";
+    bool text_explicit = false;
     uint32_t msg_type = JANA_PEER_MSG_TYPE_DEFAULT;
     uint64_t seq = 1ULL;
+    uint32_t samples = JANA_BENCH_DEFAULT_SAMPLES;
+    uint32_t warmup = 0U;
+    uint32_t timeout_ms = JANA_BENCH_DEFAULT_TIMEOUTMS;
+    uint32_t poll_us = 0U;
     bool create_file = false;
     int i = 1;
     int fd = -1;
@@ -158,24 +717,45 @@ int main(int argc, char **argv)
             i += 2;
         } else if ((strcmp(argv[i], "--text") == 0) && ((i + 1) < argc)) {
             text = argv[i + 1];
+            text_explicit = true;
             i += 2;
         } else if ((strcmp(argv[i], "--type") == 0) && ((i + 1) < argc)) {
-            char *endp = NULL;
-            unsigned long parsed_type = 0UL;
-            errno = 0;
-            parsed_type = strtoul(argv[i + 1], &endp, 0);
-            if ((errno != 0) || (endp == argv[i + 1]) || (*endp != '\0') || (parsed_type > (unsigned long)UINT32_MAX)) {
+            if (!parse_u32_strict(argv[i + 1], 0, 0U, UINT32_MAX, &msg_type)) {
                 fprintf(stderr, "Invalid --type argument: %s\n", argv[i + 1]);
                 return 2;
             }
-            msg_type = (uint32_t)parsed_type;
             i += 2;
         } else if ((strcmp(argv[i], "--seq") == 0) && ((i + 1) < argc)) {
-            char *endp = NULL;
-            errno = 0;
-            seq = strtoull(argv[i + 1], &endp, 0);
-            if ((errno != 0) || (endp == argv[i + 1]) || (*endp != '\0')) {
+            if (!parse_u64_strict(argv[i + 1], 0, &seq)) {
                 fprintf(stderr, "Invalid --seq argument: %s\n", argv[i + 1]);
+                return 2;
+            }
+            i += 2;
+        } else if ((strcmp(argv[i], "--samples") == 0) && ((i + 1) < argc)) {
+            if (!parse_u32_strict(argv[i + 1], 10, 1U, JANA_BENCH_MAX_SAMPLES, &samples)) {
+                fprintf(stderr, "Invalid --samples argument (must be 1..%u): %s\n",
+                        JANA_BENCH_MAX_SAMPLES, argv[i + 1]);
+                return 2;
+            }
+            i += 2;
+        } else if ((strcmp(argv[i], "--warmup") == 0) && ((i + 1) < argc)) {
+            if (!parse_u32_strict(argv[i + 1], 10, 0U, JANA_BENCH_MAX_WARMUP, &warmup)) {
+                fprintf(stderr, "Invalid --warmup argument (must be 0..%u): %s\n",
+                        JANA_BENCH_MAX_WARMUP, argv[i + 1]);
+                return 2;
+            }
+            i += 2;
+        } else if ((strcmp(argv[i], "--timeout-ms") == 0) && ((i + 1) < argc)) {
+            if (!parse_u32_strict(argv[i + 1], 10, 1U, JANA_BENCH_MAX_TIMEOUTMS, &timeout_ms)) {
+                fprintf(stderr, "Invalid --timeout-ms argument (must be 1..%u): %s\n",
+                        JANA_BENCH_MAX_TIMEOUTMS, argv[i + 1]);
+                return 2;
+            }
+            i += 2;
+        } else if ((strcmp(argv[i], "--poll-us") == 0) && ((i + 1) < argc)) {
+            if (!parse_u32_strict(argv[i + 1], 10, 0U, JANA_BENCH_MAX_POLL_US, &poll_us)) {
+                fprintf(stderr, "Invalid --poll-us argument (must be 0..%u): %s\n",
+                        JANA_BENCH_MAX_POLL_US, argv[i + 1]);
                 return 2;
             }
             i += 2;
@@ -190,7 +770,8 @@ int main(int argc, char **argv)
 
     if ((dev_path == NULL) || (mode == NULL)) {
         fprintf(stderr,
-                "Usage: %s --dev <uio_or_shm_file> --mode <init|handshake|send-linux|recv-linux|rtos-echo|status> [--create]\n",
+                "Usage: %s --dev <uio_or_shm_file> --mode <init|handshake|send-linux|recv-linux|rtos-echo|rtos-echo-loop|status|bench> "
+                "[--samples N] [--warmup W] [--timeout-ms MS] [--poll-us US] [--seq S] [--type T] [--text TAG] [--create]\n",
                 argv[0]);
         return 2;
     }
@@ -198,6 +779,27 @@ int main(int argc, char **argv)
     wire = map_ivshmem_region(dev_path, create_file || (strcmp(mode, "init") == 0), &fd);
     if (wire == NULL) {
         return 1;
+    }
+
+    if (strcmp(mode, "bench") == 0) {
+        jana_bench_cfg_t cfg;
+        int rc = 0;
+        cfg.samples = samples;
+        cfg.warmup = warmup;
+        cfg.timeout_ms = timeout_ms;
+        cfg.poll_us = poll_us;
+        cfg.msg_type = msg_type;
+        cfg.seq_start = seq;
+        cfg.phase_tag = text_explicit ? text : "BENCH";
+        rc = run_bench_mode(wire, &cfg);
+        unmap_ivshmem_region(wire, fd);
+        return rc;
+    }
+
+    if (strcmp(mode, "rtos-echo-loop") == 0) {
+        int rc = run_rtos_echo_loop_mode(wire, samples, timeout_ms, poll_us);
+        unmap_ivshmem_region(wire, fd);
+        return rc;
     }
 
     if (strcmp(mode, "init") == 0) {
@@ -211,13 +813,11 @@ int main(int argc, char **argv)
     if (strcmp(mode, "handshake") == 0) {
         jana_status_t st = jana_ivshmem_wire_validate(wire);
         if (st == JANA_OK) {
-            wire->linux_ready = 1U;
-            if (wire->linux_heartbeat < UINT64_MAX) {
-                wire->linux_heartbeat += 1ULL;
-            }
+            wire_store_u32(&wire->linux_ready, 1U);
+            wire_inc_u64(&wire->linux_heartbeat);
         }
         printf("{\"mode\": \"handshake\", \"status\": %u, \"rtos_ready\": %u, \"linux_ready\": %u, \"linux_hb\": %" PRIu64 "}\n",
-               (unsigned int)st, wire->rtos_ready, wire->linux_ready, wire->linux_heartbeat);
+               (unsigned int)st, wire->rtos_ready, wire->linux_ready, wire_load_u64(&wire->linux_heartbeat));
         unmap_ivshmem_region(wire, fd);
         return (st == JANA_OK) ? 0 : 1;
     }
@@ -260,12 +860,12 @@ int main(int argc, char **argv)
             return 1;
         }
         unpack_msg_to_text(&g_msg, in_text, sizeof(in_text));
-        (void)snprintf(out_text, sizeof(out_text), "ACK:%s", in_text);
+        (void)snprintf(out_text, sizeof(out_text), "ACK:%.28s", in_text);
         pack_text_to_msg(out_text, g_msg.msg_type, g_msg.seq, &g_msg);
         (void)jana_ivshmem_pulse_heartbeat(wire);
         tx_st = jana_ivshmem_send(wire, JANA_IVSHMEM_DIR_RTOS_TO_LINUX, &g_msg);
         printf("{\"mode\": \"rtos-echo\", \"status\": %u, \"rtos_hb\": %" PRIu64 ", \"echo_text\": ",
-               (unsigned int)tx_st, wire->rtos_heartbeat);
+               (unsigned int)tx_st, wire_load_u64(&wire->rtos_heartbeat));
         print_json_escaped(out_text, sizeof(out_text));
         printf("}\n");
         unmap_ivshmem_region(wire, fd);
@@ -282,7 +882,7 @@ int main(int argc, char **argv)
                "\"rtos_hb\": %" PRIu64 ", \"linux_hb\": %" PRIu64 ", \"r2l_count\": %u, \"l2r_count\": %u}\n",
                (vst == JANA_OK) ? "true" : "false",
                wire->rtos_ready, wire->linux_ready,
-               wire->rtos_heartbeat, wire->linux_heartbeat,
+               wire_load_u64(&wire->rtos_heartbeat), wire_load_u64(&wire->linux_heartbeat),
                r2l, l2r);
         unmap_ivshmem_region(wire, fd);
         return (vst == JANA_OK) ? 0 : 1;

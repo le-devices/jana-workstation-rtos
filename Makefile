@@ -71,7 +71,7 @@ OBJS := \
 	$(OBJ_DIR)/smp.o \
 	$(OBJ_DIR)/idt.o
 
-.PHONY: all kernel test studio studio-native studio-test release-check evidence-bundle qemu-live e2e-qemu sdk-build sdk-test sdk-lint isolation-test sbom tql5-qual m11-test hil-audit hil-stress m12-test m13-test m14-test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
+.PHONY: all kernel test studio studio-native studio-test release-check evidence-bundle qemu-live e2e-qemu sdk-build sdk-test sdk-lint isolation-test sbom tql5-qual m11-test hil-audit hil-stress ivshmem-bench m12-test m13-test m14-test m16-test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
 
 all: kernel
 
@@ -257,6 +257,9 @@ hil-audit:
 hil-stress: kernel studio-native
 	$(PYTHON) scripts/hil_cast32a_stress.py --target qemu-live --samples 8 --cpu-workers 1 --mem-mb 4
 
+ivshmem-bench: kernel studio-native
+	$(PYTHON) scripts/hil_cast32a_stress.py --target qemu-live --samples 50 --cpu-workers 1 --mem-mb 4
+
 m12-test: kernel studio-native
 	$(PYTHON) -m unittest tests/test_hil_day1_and_wcet.py -v
 
@@ -283,6 +286,9 @@ m13-test: kernel studio-native
 
 m14-test: kernel studio-native
 	$(PYTHON) -m unittest tests/test_m14_studio_v4.py -v
+
+m16-test: kernel studio-native
+	$(PYTHON) -m unittest tests/test_m16_ivshmem_bench.py -v
 
 verify:
 	$(PYTHON) scripts/build_and_verify.py
