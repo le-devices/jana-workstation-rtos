@@ -23,7 +23,9 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_VERSION = "1.7.0"
 DEFAULT_OUT = REPO_ROOT / "build" / "release" / f"jana-workstation-rtos-v{DEFAULT_VERSION}-sbom.cdx.json"
-EXCLUDED_DIRS = {".git", ".frama-c", "build", "tools", "certification", "__pycache__", "states"}
+TOP_LEVEL_EXCLUDED_DIRS = {".git", ".frama-c", "build", "tools", "certification", "states"}
+ANY_DEPTH_EXCLUDED_DIRS = {"__pycache__"}
+EXCLUDED_DIRS = TOP_LEVEL_EXCLUDED_DIRS | ANY_DEPTH_EXCLUDED_DIRS
 UUID_URN_RE = re.compile(r"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -118,38 +120,75 @@ def _has_symlink_component(root: pathlib.Path, rel: str) -> bool:
     return False
 
 
+def _collect_public_disk_files(repo_root: pathlib.Path) -> tuple[list[str], list[str], list[str]]:
+    disk_files: list[str] = []
+    dump_files: list[str] = []
+    symlink_entries: list[str] = []
+    for root, dirs, files in os.walk(repo_root):
+        root_p = pathlib.Path(root)
+        is_root = root_p == repo_root
+        kept_dirs: list[str] = []
+        for d in sorted(dirs):
+            if d in ANY_DEPTH_EXCLUDED_DIRS or (is_root and d in TOP_LEVEL_EXCLUDED_DIRS):
+                continue
+            dpath = root_p / d
+            if dpath.is_symlink():
+                symlink_entries.append(str(dpath.relative_to(repo_root)).replace("\\", "/"))
+                continue
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
+        for fname in sorted(files):
+            fpath = root_p / fname
+            rel = str(fpath.relative_to(repo_root)).replace("\\", "/")
+            if fpath.is_symlink():
+                symlink_entries.append(rel)
+                continue
+            if fname.endswith(".dump"):
+                dump_files.append(rel)
+                continue
+            disk_files.append(rel)
+    disk_files.sort()
+    dump_files.sort()
+    symlink_entries.sort()
+    return disk_files, dump_files, symlink_entries
+
+
 def build_sbom(version: str = DEFAULT_VERSION) -> dict[str, Any]:
     git_head = _git_head(REPO_ROOT)
     serial = "urn:uuid:" + str(
         uuid.uuid5(uuid.NAMESPACE_URL, f"https://github.com/le-devices/jana-workstation-rtos/{version}/{git_head}")
     )
 
-    components: list[dict[str, Any]] = []
-    for root, dirs, files in os.walk(REPO_ROOT):
-        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED_DIRS)
-        root_p = pathlib.Path(root)
-        for fname in sorted(files):
-            if fname.endswith(".dump"):
-                continue
-            fpath = root_p / fname
-            rel = str(fpath.relative_to(REPO_ROOT)).replace("\\", "/")
-            if rel.startswith("certification/"):
-                continue
-            components.append(
-                {
-                    "type": "file",
-                    "bom-ref": f"file:{rel}",
-                    "name": rel,
-                    "version": version,
-                    "purl": f"pkg:generic/le-devices/jana-workstation-rtos@{version}?file={rel}",
-                    "licenses": [{"license": {"id": "Apache-2.0"}}],
-                    "hashes": [{"alg": "SHA-256", "content": _sha256_file(fpath)}],
-                    "properties": [{"name": "jana:size_bytes", "value": str(fpath.stat().st_size)}],
-                }
-            )
-
+    disk_files, dump_files, symlink_entries = _collect_public_disk_files(REPO_ROOT)
+    cert_leaks = [rel for rel in disk_files if "certification" in pathlib.PurePosixPath(rel).parts]
     elf_path = REPO_ROOT / "build" / "jana-rtos.elf"
-    if elf_path.exists():
+    if elf_path.is_symlink():
+        symlink_entries.append("build/jana-rtos.elf")
+
+    if symlink_entries:
+        raise ValueError(f"Symlink entries not permitted on disk: {symlink_entries}")
+    if dump_files:
+        raise ValueError(f"Stray dump files not permitted on disk: {dump_files}")
+    if cert_leaks:
+        raise ValueError(f"Proprietary certification path leaked in public tree: {cert_leaks}")
+
+    components: list[dict[str, Any]] = []
+    for rel in disk_files:
+        fpath = REPO_ROOT / rel
+        components.append(
+            {
+                "type": "file",
+                "bom-ref": f"file:{rel}",
+                "name": rel,
+                "version": version,
+                "purl": f"pkg:generic/le-devices/jana-workstation-rtos@{version}?file={rel}",
+                "licenses": [{"license": {"id": "Apache-2.0"}}],
+                "hashes": [{"alg": "SHA-256", "content": _sha256_file(fpath)}],
+                "properties": [{"name": "jana:size_bytes", "value": str(fpath.stat().st_size)}],
+            }
+        )
+
+    if elf_path.is_file():
         components.append(
             {
                 "type": "firmware",
@@ -206,37 +245,6 @@ def _extract_size_prop(comp: dict[str, Any]) -> int | None:
                 return int(val)
             return -1
     return None
-
-
-def _collect_public_disk_files(repo_root: pathlib.Path) -> tuple[set[str], list[str], list[str]]:
-    disk_files: set[str] = set()
-    dump_files: list[str] = []
-    symlink_entries: list[str] = []
-    for root, dirs, files in os.walk(repo_root):
-        root_p = pathlib.Path(root)
-        kept_dirs: list[str] = []
-        for d in sorted(dirs):
-            if d in EXCLUDED_DIRS:
-                continue
-            dpath = root_p / d
-            if dpath.is_symlink():
-                symlink_entries.append(str(dpath.relative_to(repo_root)).replace("\\", "/"))
-                continue
-            kept_dirs.append(d)
-        dirs[:] = kept_dirs
-        for fname in sorted(files):
-            fpath = root_p / fname
-            rel = str(fpath.relative_to(repo_root)).replace("\\", "/")
-            if rel.startswith("certification/"):
-                continue
-            if fpath.is_symlink():
-                symlink_entries.append(rel)
-                continue
-            if fname.endswith(".dump"):
-                dump_files.append(rel)
-                continue
-            disk_files.add(rel)
-    return disk_files, dump_files, symlink_entries
 
 
 def verify_sbom(sbom_path: pathlib.Path, repo_root: pathlib.Path = REPO_ROOT) -> tuple[bool, list[str]]:
@@ -333,7 +341,7 @@ def verify_sbom(sbom_path: pathlib.Path, repo_root: pathlib.Path = REPO_ROOT) ->
             if "certification" in canon_parts:
                 errors.append(f"Proprietary certification path leaked in SBOM: {canon}")
                 continue
-            if any(part in EXCLUDED_DIRS for part in canon_parts):
+            if canon_parts[0] in TOP_LEVEL_EXCLUDED_DIRS or any(part in ANY_DEPTH_EXCLUDED_DIRS for part in canon_parts):
                 errors.append(f"Excluded directory path listed in SBOM: {canon}")
                 continue
             if canon.endswith(".dump"):
@@ -355,7 +363,9 @@ def verify_sbom(sbom_path: pathlib.Path, repo_root: pathlib.Path = REPO_ROOT) ->
                 continue
             seen_names.add(name)
             elf_target = repo_root / "build" / "jana-rtos.elf"
-            if elf_target.is_file():
+            if elf_target.is_symlink():
+                errors.append("Symlink not permitted for kernel ELF: build/jana-rtos.elf")
+            elif elf_target.is_file():
                 actual_sha = _sha256_file(elf_target)
                 if actual_sha != expected_sha:
                     errors.append(f"SHA-256 mismatch on {name}: expected {expected_sha}, got {actual_sha}")
@@ -373,7 +383,7 @@ def verify_sbom(sbom_path: pathlib.Path, repo_root: pathlib.Path = REPO_ROOT) ->
         errors.append(f"Symlink entry not permitted on disk: {srel}")
     for drel in dump_files:
         errors.append(f"Stray dump file on disk: {drel}")
-    for urel in sorted(disk_files - seen_names):
+    for urel in sorted(set(disk_files) - seen_names):
         errors.append(f"Unlisted public file on disk not in SBOM: {urel}")
 
     return len(errors) == 0, errors
@@ -398,11 +408,11 @@ def main() -> int:
     try:
         version = validate_version(args.version)
         out_path = pathlib.Path(args.out) if args.out else default_out_for_version(version)
+        sbom = build_sbom(version=version)
     except ValueError as exc:
         print(f"[SBOM ERROR] {exc}", file=sys.stderr)
         return 1
 
-    sbom = build_sbom(version=version)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
     print(

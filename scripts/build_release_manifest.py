@@ -21,7 +21,9 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_VERSION = "1.7.0"
 DEFAULT_OUT = REPO_ROOT / "build" / "release" / f"jana-workstation-rtos-v{DEFAULT_VERSION}-manifest.json"
-EXCLUDED_DIRS = {".git", ".frama-c", "build", "tools", "certification", "__pycache__", "states"}
+TOP_LEVEL_EXCLUDED_DIRS = {".git", ".frama-c", "build", "tools", "certification", "states"}
+ANY_DEPTH_EXCLUDED_DIRS = {"__pycache__"}
+EXCLUDED_DIRS = TOP_LEVEL_EXCLUDED_DIRS | ANY_DEPTH_EXCLUDED_DIRS
 SPDX_EXTS = {".c", ".h", ".S", ".ld", ".py", ".js", ".css", ".html", ".sh", ".md"}
 SPDX_EXEMPT_NAMES = {"LICENSE", "NOTICE", "Makefile", "Dockerfile", ".gitignore", ".clang-tidy", ".gitattributes"}
 LEGACY_BRAND = "AE" + "GIS"
@@ -77,52 +79,81 @@ def _has_symlink_component(root: pathlib.Path, rel: str) -> bool:
     return False
 
 
+def _collect_public_disk_files(repo_root: pathlib.Path) -> tuple[list[str], list[str], list[str]]:
+    disk_files: list[str] = []
+    dump_files: list[str] = []
+    symlink_entries: list[str] = []
+    for root, dirs, files in os.walk(repo_root):
+        root_p = pathlib.Path(root)
+        is_root = root_p == repo_root
+        kept_dirs: list[str] = []
+        for d in sorted(dirs):
+            if d in ANY_DEPTH_EXCLUDED_DIRS or (is_root and d in TOP_LEVEL_EXCLUDED_DIRS):
+                continue
+            dpath = root_p / d
+            if dpath.is_symlink():
+                symlink_entries.append(str(dpath.relative_to(repo_root)).replace("\\", "/"))
+                continue
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
+        for fname in sorted(files):
+            fpath = root_p / fname
+            rel = str(fpath.relative_to(repo_root)).replace("\\", "/")
+            if fpath.is_symlink():
+                symlink_entries.append(rel)
+                continue
+            if fname.endswith(".dump"):
+                dump_files.append(rel)
+                continue
+            disk_files.append(rel)
+    disk_files.sort()
+    dump_files.sort()
+    symlink_entries.sort()
+    return disk_files, dump_files, symlink_entries
+
+
 def build_manifest(version: str = DEFAULT_VERSION) -> dict[str, Any]:
     files_out: list[dict[str, Any]] = []
     missing_spdx: list[str] = []
     brand_leaks: list[str] = []
     cert_leaks: list[str] = []
-    dump_files: list[str] = []
 
-    for root, dirs, files in os.walk(REPO_ROOT):
-        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED_DIRS)
-        root_p = pathlib.Path(root)
-        for fname in sorted(files):
-            fpath = root_p / fname
-            rel = str(fpath.relative_to(REPO_ROOT)).replace("\\", "/")
-            if fname.endswith(".dump"):
-                dump_files.append(rel)
-                continue
-            if rel.startswith("certification/"):
-                cert_leaks.append(rel)
-                continue
+    disk_files, dump_files, symlink_entries = _collect_public_disk_files(REPO_ROOT)
+    for rel in disk_files:
+        fpath = REPO_ROOT / rel
+        fname = fpath.name
+        if "certification" in pathlib.PurePosixPath(rel).parts:
+            cert_leaks.append(rel)
+            continue
 
-            if fpath.suffix in SPDX_EXTS and fname not in SPDX_EXEMPT_NAMES:
-                text = fpath.read_text(encoding="utf-8", errors="ignore")
-                if "SPDX-License-Identifier: Apache-2.0" not in text:
-                    missing_spdx.append(rel)
-                if LEGACY_BRAND in text and fname not in LEGACY_BRAND_EXEMPT:
-                    brand_leaks.append(rel)
+        if fpath.suffix in SPDX_EXTS and fname not in SPDX_EXEMPT_NAMES:
+            text = fpath.read_text(encoding="utf-8", errors="ignore")
+            if "SPDX-License-Identifier: Apache-2.0" not in text:
+                missing_spdx.append(rel)
+            if LEGACY_BRAND in text and fname not in LEGACY_BRAND_EXEMPT:
+                brand_leaks.append(rel)
 
-            files_out.append(
-                {
-                    "path": rel,
-                    "size_bytes": fpath.stat().st_size,
-                    "sha256": _sha256_file(fpath),
-                    "license": "Apache-2.0",
-                }
-            )
+        files_out.append(
+            {
+                "path": rel,
+                "size_bytes": fpath.stat().st_size,
+                "sha256": _sha256_file(fpath),
+                "license": "Apache-2.0",
+            }
+        )
 
     elf_path = REPO_ROOT / "build" / "jana-rtos.elf"
     elf_info: dict[str, Any] | None = None
-    if elf_path.exists():
+    if elf_path.is_symlink():
+        symlink_entries.append("build/jana-rtos.elf")
+    elif elf_path.is_file():
         elf_info = {
             "path": "build/jana-rtos.elf",
             "size_bytes": elf_path.stat().st_size,
             "sha256": _sha256_file(elf_path),
         }
 
-    ok = not (missing_spdx or brand_leaks or cert_leaks or dump_files)
+    ok = not (missing_spdx or brand_leaks or cert_leaks or dump_files or symlink_entries)
     return {
         "product": "JANA RTOS Workstation",
         "version": version,
@@ -137,40 +168,10 @@ def build_manifest(version: str = DEFAULT_VERSION) -> dict[str, Any]:
             "brand_leaks": brand_leaks,
             "certification_leaks": cert_leaks,
             "dump_files": dump_files,
+            "symlink_entries": symlink_entries,
         },
         "files": files_out,
     }
-
-
-def _collect_public_disk_files(repo_root: pathlib.Path) -> tuple[set[str], list[str], list[str]]:
-    disk_files: set[str] = set()
-    dump_files: list[str] = []
-    symlink_entries: list[str] = []
-    for root, dirs, files in os.walk(repo_root):
-        root_p = pathlib.Path(root)
-        kept_dirs: list[str] = []
-        for d in sorted(dirs):
-            if d in EXCLUDED_DIRS:
-                continue
-            dpath = root_p / d
-            if dpath.is_symlink():
-                symlink_entries.append(str(dpath.relative_to(repo_root)).replace("\\", "/"))
-                continue
-            kept_dirs.append(d)
-        dirs[:] = kept_dirs
-        for fname in sorted(files):
-            fpath = root_p / fname
-            rel = str(fpath.relative_to(repo_root)).replace("\\", "/")
-            if rel.startswith("certification/"):
-                continue
-            if fpath.is_symlink():
-                symlink_entries.append(rel)
-                continue
-            if fname.endswith(".dump"):
-                dump_files.append(rel)
-                continue
-            disk_files.add(rel)
-    return disk_files, dump_files, symlink_entries
 
 
 def verify_manifest(manifest_path: pathlib.Path, repo_root: pathlib.Path = REPO_ROOT) -> tuple[bool, list[str]]:
@@ -204,6 +205,10 @@ def verify_manifest(manifest_path: pathlib.Path, repo_root: pathlib.Path = REPO_
             vals = checks.get(key)
             if not isinstance(vals, list) or vals:
                 errors.append(f"Check '{key}' non-empty or invalid: {vals!r}")
+        if "symlink_entries" in checks:
+            svals = checks.get("symlink_entries")
+            if not isinstance(svals, list) or svals:
+                errors.append(f"Check 'symlink_entries' non-empty or invalid: {svals!r}")
 
     files = doc.get("files")
     if not isinstance(files, list) or not files:
@@ -245,7 +250,7 @@ def verify_manifest(manifest_path: pathlib.Path, repo_root: pathlib.Path = REPO_
         if "certification" in canon_parts:
             errors.append(f"Proprietary certification path leaked in manifest: {canon}")
             continue
-        if any(part in EXCLUDED_DIRS for part in canon_parts):
+        if canon_parts[0] in TOP_LEVEL_EXCLUDED_DIRS or any(part in ANY_DEPTH_EXCLUDED_DIRS for part in canon_parts):
             errors.append(f"Excluded directory path listed in manifest: {canon}")
             continue
         if canon.endswith(".dump"):
@@ -284,7 +289,9 @@ def verify_manifest(manifest_path: pathlib.Path, repo_root: pathlib.Path = REPO_
             if isinstance(elf_size, bool) or not isinstance(elf_size, int) or elf_size < 0:
                 errors.append(f"Invalid kernel_elf size_bytes: {elf_size!r}")
             elf_path = repo_root / "build" / "jana-rtos.elf"
-            if elf_path.is_file():
+            if elf_path.is_symlink():
+                errors.append("Symlink not permitted for kernel ELF: build/jana-rtos.elf")
+            elif elf_path.is_file():
                 actual_elf_sha = _sha256_file(elf_path)
                 if actual_elf_sha != elf_sha:
                     errors.append(f"Kernel ELF SHA-256 mismatch: expected {elf_sha}, got {actual_elf_sha}")
@@ -297,7 +304,7 @@ def verify_manifest(manifest_path: pathlib.Path, repo_root: pathlib.Path = REPO_
         errors.append(f"Symlink entry not permitted on disk: {srel}")
     for drel in dump_files:
         errors.append(f"Stray dump file on disk: {drel}")
-    for urel in sorted(disk_files - seen_paths):
+    for urel in sorted(set(disk_files) - seen_paths):
         errors.append(f"Unlisted public file on disk: {urel}")
 
     return len(errors) == 0, errors

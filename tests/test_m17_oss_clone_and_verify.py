@@ -22,13 +22,19 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-EXCLUDED_COPY_DIRS = {".git", ".frama-c", "build", "tools", "certification", "__pycache__", "states"}
+TOP_LEVEL_EXCLUDED_COPY_DIRS = {".git", ".frama-c", "build", "tools", "certification", "states"}
+ANY_DEPTH_EXCLUDED_COPY_DIRS = {"__pycache__"}
 
 
 def _copy_public_tree(src_root: pathlib.Path, dst_root: pathlib.Path) -> None:
     for root, dirs, files in os.walk(src_root):
-        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED_COPY_DIRS)
         rel_dir = pathlib.Path(root).relative_to(src_root)
+        is_root = str(rel_dir) == "."
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if d not in ANY_DEPTH_EXCLUDED_COPY_DIRS and not (is_root and d in TOP_LEVEL_EXCLUDED_COPY_DIRS)
+        )
         target_dir = dst_root / rel_dir
         target_dir.mkdir(parents=True, exist_ok=True)
         for fname in sorted(files):
@@ -113,31 +119,73 @@ class TestM17OssCloneAndVerify(unittest.TestCase):
             self.assertNotEqual(bad_s.returncode, 0)
             self.assertIn("Unlisted public file", bad_s.stderr)
 
-            # Remove rogue file and inject a stray .dump file (root and nested) -> BOTH verifiers must fail
+            # Nested excluded-dir name bypasses (sdk/build, docs/tools, docs/certification) -> BOTH verifiers must fail
+            for nested_rel, content in (
+                ("sdk/build/rogue.c", "/* SPDX-License-Identifier: Apache-2.0 */\nint rogue(void) { return 1; }\n"),
+                ("docs/tools/rogue.md", "<!-- SPDX-License-Identifier: Apache-2.0 -->\n# Rogue\n"),
+                ("docs/certification/secret.md", "PROPRIETARY LEAK\n"),
+            ):
+                nested_p = tmp_repo / nested_rel
+                nested_p.parent.mkdir(parents=True, exist_ok=True)
+                nested_p.write_text(content, encoding="utf-8")
+                try:
+                    bad_mn = subprocess.run(
+                        ["python3", "scripts/build_release_manifest.py", "--verify", str(manifest_out)],
+                        cwd=str(tmp_repo),
+                        text=True,
+                        capture_output=True,
+                        timeout=60,
+                    )
+                    self.assertNotEqual(bad_mn.returncode, 0, msg=f"Manifest accepted nested {nested_rel}")
+                    self.assertIn("Unlisted public file", bad_mn.stderr)
+
+                    bad_sn = subprocess.run(
+                        ["python3", "scripts/build_sbom.py", "--verify", str(sbom_out)],
+                        cwd=str(tmp_repo),
+                        text=True,
+                        capture_output=True,
+                        timeout=60,
+                    )
+                    self.assertNotEqual(bad_sn.returncode, 0, msg=f"SBOM accepted nested {nested_rel}")
+                    self.assertIn("Unlisted public file", bad_sn.stderr)
+
+                    if "certification" in nested_rel:
+                        bad_mb = subprocess.run(
+                            ["python3", "scripts/build_release_manifest.py", "--version", "1.9.0", "--out", str(out_dir / "m_cert.json")],
+                            cwd=str(tmp_repo),
+                            text=True,
+                            capture_output=True,
+                            timeout=60,
+                        )
+                        self.assertNotEqual(bad_mb.returncode, 0, msg="Manifest build accepted nested certification/")
+                        bad_sb = subprocess.run(
+                            ["python3", "scripts/build_sbom.py", "--version", "1.9.0", "--out", str(out_dir / "s_cert.json")],
+                            cwd=str(tmp_repo),
+                            text=True,
+                            capture_output=True,
+                            timeout=60,
+                        )
+                        self.assertNotEqual(bad_sb.returncode, 0, msg="SBOM build accepted nested certification/")
+                finally:
+                    nested_p.unlink()
+                    nested_p.parent.rmdir()
+
+            # Remove rogue file and inject a stray .dump file (root and nested) -> BOTH build and verify must fail
             rogue.unlink()
             for dump_rel in ("stray.c.dump", "sdk/nested_stray.c.dump"):
                 stray_dump = tmp_repo / dump_rel
                 stray_dump.write_text("<dump/>\n", encoding="utf-8")
 
-                bad_md = subprocess.run(
-                    ["python3", "scripts/build_release_manifest.py", "--verify", str(manifest_out)],
-                    cwd=str(tmp_repo),
-                    text=True,
-                    capture_output=True,
-                    timeout=60,
-                )
-                self.assertNotEqual(bad_md.returncode, 0)
-                self.assertIn("dump", bad_md.stderr.lower())
-
-                bad_sd = subprocess.run(
-                    ["python3", "scripts/build_sbom.py", "--verify", str(sbom_out)],
-                    cwd=str(tmp_repo),
-                    text=True,
-                    capture_output=True,
-                    timeout=60,
-                )
-                self.assertNotEqual(bad_sd.returncode, 0)
-                self.assertIn("dump", bad_sd.stderr.lower())
+                for cmd_args, label in (
+                    (["python3", "scripts/build_release_manifest.py", "--verify", str(manifest_out)], "manifest --verify"),
+                    (["python3", "scripts/build_sbom.py", "--verify", str(sbom_out)], "sbom --verify"),
+                    (["python3", "scripts/build_release_manifest.py", "--version", "1.9.0", "--out", str(out_dir / "m_dump.json")], "manifest build"),
+                    (["python3", "scripts/build_sbom.py", "--version", "1.9.0", "--out", str(out_dir / "s_dump.json")], "sbom build"),
+                ):
+                    bad_d = subprocess.run(cmd_args, cwd=str(tmp_repo), text=True, capture_output=True, timeout=60)
+                    self.assertNotEqual(bad_d.returncode, 0, msg=f"{label} accepted dump {dump_rel}")
+                    self.assertNotIn("Traceback", bad_d.stderr)
+                    self.assertIn("dump", bad_d.stderr.lower())
                 stray_dump.unlink()
 
             # Tamper by omitting a legitimate file entry from manifest / SBOM -> BOTH verifiers must fail
@@ -171,7 +219,7 @@ class TestM17OssCloneAndVerify(unittest.TestCase):
             self.assertNotEqual(bad_so.returncode, 0)
             self.assertIn("Unlisted public file", bad_so.stderr)
 
-            # Symlinked file, broken symlink, and symlinked directory on disk -> BOTH verifiers must fail
+            # Symlinked file, broken symlink, and symlinked directory on disk -> BOTH build & verify must fail cleanly
             for link_name, target_str in (
                 ("evil_file_link", "README.md"),
                 ("evil_broken_link", "/nonexistent_jana_m17_target"),
@@ -180,27 +228,33 @@ class TestM17OssCloneAndVerify(unittest.TestCase):
                 link_path = tmp_repo / link_name
                 link_path.symlink_to(target_str)
                 try:
-                    bad_ms = subprocess.run(
-                        ["python3", "scripts/build_release_manifest.py", "--verify", str(manifest_out)],
-                        cwd=str(tmp_repo),
-                        text=True,
-                        capture_output=True,
-                        timeout=60,
-                    )
-                    self.assertNotEqual(bad_ms.returncode, 0, msg=f"Manifest accepted symlink {link_name}")
-                    self.assertIn("Symlink entry", bad_ms.stderr)
-
-                    bad_ss = subprocess.run(
-                        ["python3", "scripts/build_sbom.py", "--verify", str(sbom_out)],
-                        cwd=str(tmp_repo),
-                        text=True,
-                        capture_output=True,
-                        timeout=60,
-                    )
-                    self.assertNotEqual(bad_ss.returncode, 0, msg=f"SBOM accepted symlink {link_name}")
-                    self.assertIn("Symlink entry", bad_ss.stderr)
+                    for cmd_args, label in (
+                        (["python3", "scripts/build_release_manifest.py", "--verify", str(manifest_out)], "manifest --verify"),
+                        (["python3", "scripts/build_sbom.py", "--verify", str(sbom_out)], "sbom --verify"),
+                        (["python3", "scripts/build_release_manifest.py", "--version", "1.9.0", "--out", str(out_dir / "m_sym.json")], "manifest build"),
+                        (["python3", "scripts/build_sbom.py", "--version", "1.9.0", "--out", str(out_dir / "s_sym.json")], "sbom build"),
+                    ):
+                        bad_s = subprocess.run(cmd_args, cwd=str(tmp_repo), text=True, capture_output=True, timeout=60)
+                        self.assertNotEqual(bad_s.returncode, 0, msg=f"{label} accepted symlink {link_name}")
+                        self.assertNotIn("Traceback", bad_s.stderr, msg=f"{label} crashed on symlink {link_name}: {bad_s.stderr}")
+                        self.assertIn("symlink", bad_s.stderr.lower())
                 finally:
                     link_path.unlink()
+
+            # Symlinked build/jana-rtos.elf must also be rejected cleanly in build mode
+            elf_link = tmp_repo / "build" / "jana-rtos.elf"
+            elf_link.parent.mkdir(parents=True, exist_ok=True)
+            elf_link.symlink_to(tmp_repo / "README.md")
+            try:
+                for cmd_args, label in (
+                    (["python3", "scripts/build_release_manifest.py", "--version", "1.9.0", "--out", str(out_dir / "m_elfsym.json")], "manifest build elf symlink"),
+                    (["python3", "scripts/build_sbom.py", "--version", "1.9.0", "--out", str(out_dir / "s_elfsym.json")], "sbom build elf symlink"),
+                ):
+                    bad_e = subprocess.run(cmd_args, cwd=str(tmp_repo), text=True, capture_output=True, timeout=60)
+                    self.assertNotEqual(bad_e.returncode, 0, msg=f"{label} accepted symlinked ELF")
+                    self.assertNotIn("Traceback", bad_e.stderr)
+            finally:
+                elf_link.unlink()
 
     def test_02_open_source_only_clean_clone_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory(prefix="jana_m17_oss_clone_") as tmp:
@@ -211,8 +265,8 @@ class TestM17OssCloneAndVerify(unittest.TestCase):
             _copy_public_tree(REPO_ROOT, oss_root)
             self.assertFalse((oss_root / "certification").exists())
 
-            # 1. Freestanding kernel ELF64 builds cleanly without certification/
-            p_kern = subprocess.run(["make", "kernel"], cwd=str(oss_root), text=True, capture_output=True, timeout=120)
+            # 1. Freestanding kernel ELF64 & native Studio helpers build cleanly without certification/
+            p_kern = subprocess.run(["make", "kernel", "studio-native"], cwd=str(oss_root), text=True, capture_output=True, timeout=120)
             self.assertEqual(p_kern.returncode, 0, msg=p_kern.stderr or p_kern.stdout)
             self.assertTrue((oss_root / "build" / "jana-rtos.elf").is_file())
 
@@ -248,7 +302,7 @@ class TestM17OssCloneAndVerify(unittest.TestCase):
                 p = subprocess.run(cmd, cwd=str(oss_root), text=True, capture_output=True, timeout=60)
                 self.assertEqual(p.returncode, 0, msg=f"{cmd} failed:\n{p.stdout}\n{p.stderr}")
 
-            # 4. make sdk-lint and Studio v4 wizard lint pass without certification/ (when cppcheck & clang-tidy exist)
+            # 4. make sdk-lint, Studio v4 wizard lint, and IDE verification_panel cppcheck pass without certification/
             if shutil.which("cppcheck") and shutil.which("clang-tidy"):
                 p_lint = subprocess.run(["make", "sdk-lint"], cwd=str(oss_root), text=True, capture_output=True, timeout=90)
                 self.assertEqual(p_lint.returncode, 0, msg=p_lint.stderr or p_lint.stdout)
@@ -258,36 +312,47 @@ class TestM17OssCloneAndVerify(unittest.TestCase):
                         "python3",
                         "-c",
                         (
-                            "from ide import studio_v4; "
+                            "from ide import studio_v4, verification_panel; "
                             "out = studio_v4.generate_ring3_app_template("
                             "app_name='oss_app', template='periodic_heartbeat', slot_id=0, run_lint=True); "
                             "res = out['lint']; "
                             "assert out['ok'] and res['ok'] and res['cppcheck_ok'] and res['clang_tidy_ok'] "
-                            "and not res['cppcheck_misra_enabled'], out"
+                            "and not res['cppcheck_misra_enabled'], out; "
+                            "vp = verification_panel.run_cppcheck_panel(); "
+                            "assert vp['status'] == 'PASS' and not vp['misra_enabled'] and vp['diagnostics'] == [], vp"
                         ),
                     ],
                     cwd=str(oss_root),
                     text=True,
                     capture_output=True,
-                    timeout=90,
+                    timeout=120,
                 )
                 self.assertEqual(p_wiz.returncode, 0, msg=p_wiz.stderr or p_wiz.stdout)
 
-            # 5. Public test suites pass & proprietary subtests skip gracefully
+            # 5. All public test suites pass & proprietary subtests skip gracefully
+            public_suites = [
+                "tests/test_release_readiness.py",
+                "tests/test_do330_sbom_repro.py",
+                "tests/test_m13_security_and_sdk_lint.py",
+                "tests/test_ide_studio.py",
+                "tests/test_m14_studio_v4.py",
+                "tests/test_m16_ivshmem_bench.py",
+                "tests/test_hil_day1_and_wcet.py",
+            ]
+            if shutil.which("qemu-system-x86_64") and shutil.which("grub-mkrescue"):
+                public_suites.extend(
+                    [
+                        "tests/test_qemu_e2e.py",
+                        "tests/test_sdk_pipeline.py",
+                        "tests/test_multislot_isolation_and_gdb.py",
+                    ]
+                )
             p_tests = subprocess.run(
-                [
-                    "python3",
-                    "-m",
-                    "unittest",
-                    "tests/test_release_readiness.py",
-                    "tests/test_do330_sbom_repro.py",
-                    "tests/test_m13_security_and_sdk_lint.py",
-                    "-v",
-                ],
+                ["python3", "-m", "unittest", *public_suites, "-v"],
                 cwd=str(oss_root),
                 text=True,
                 capture_output=True,
-                timeout=180,
+                timeout=240,
             )
             self.assertEqual(p_tests.returncode, 0, msg=f"{p_tests.stdout}\n{p_tests.stderr}")
 

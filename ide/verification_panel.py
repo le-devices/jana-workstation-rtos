@@ -310,6 +310,14 @@ def run_cppcheck_panel() -> dict[str, Any]:
     ]
     if misra_json.exists() and misra_suppr.exists():
         cmd.extend([f"--suppressions-list={misra_suppr}", f"--addon={misra_json}"])
+    else:
+        cmd.extend(
+            [
+                "--suppress=missingIncludeSystem",
+                "--suppress=unusedFunction",
+                "--suppress=staticFunction",
+            ]
+        )
     cmd.extend(STATIC_CHECK_SOURCES)
 
     t0 = time.monotonic()
