@@ -348,8 +348,12 @@ def stage_framac_wp(
     effective_cache_dir = None if clean_wp else cache_dir
     cache_desc = "none (clean uncached)" if clean_wp else f"update ({cache_dir})"
 
+    effective_wp_timeout = max(wp_timeout, 30) if clean_wp else wp_timeout
+
     log.append("\n=== [3/6] Prova Dedutiva Frama-C WP (-wp-rte) ===")
-    log.append(f"[WP] Provers: {','.join(provers)} | par={wp_par} | cache={cache_desc}")
+    log.append(
+        f"[WP] Provers: {','.join(provers)} | par={wp_par} | timeout={effective_wp_timeout}s | cache={cache_desc}"
+    )
 
     files = list(wp_tool.DEFAULT_SOURCES)
     exclusive_heavy, parallel_batch = plan_wp_schedule(files)
@@ -362,7 +366,7 @@ def stage_framac_wp(
         cmd = wp_tool.build_wp_cmd(
             framac=framac,
             files=[rel],
-            timeout=wp_timeout,
+            timeout=effective_wp_timeout,
             par=par_val,
             split_cnf=4,
             cache_mode=cache_mode,
@@ -379,20 +383,31 @@ def stage_framac_wp(
             raise RuntimeError(f"Frama-C WP não provou todas as obrigações em {rel}: {p_cnt}/{t_cnt}")
         return rel, p_cnt, t_cnt, f_log
 
-    for rel in exclusive_heavy:
-        log.append(f"[WP-SCHED] solo heavy module: {rel} (par={wp_par}, timeout=600s)")
-        _, p_cnt, t_cnt, f_log = verify_one(rel, wp_par, 600)
-        log.extend(f_log)
-        log.append(f"[WP-MOD] {rel}: {p_cnt}/{t_cnt} proved")
-        total_proved += p_cnt
-        total_goals += t_cnt
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        for rel, p_cnt, t_cnt, f_log in pool.map(lambda r: verify_one(r, par_per_file, 360), parallel_batch):
+    if clean_wp:
+        log.append(
+            f"[WP-SCHED] clean uncached mode: running all {len(exclusive_heavy) + len(parallel_batch)} modules sequentially (par={wp_par}, mod_timeout=600s)"
+        )
+        for rel in [*exclusive_heavy, *parallel_batch]:
+            _, p_cnt, t_cnt, f_log = verify_one(rel, wp_par, 600)
             log.extend(f_log)
             log.append(f"[WP-MOD] {rel}: {p_cnt}/{t_cnt} proved")
             total_proved += p_cnt
             total_goals += t_cnt
+    else:
+        for rel in exclusive_heavy:
+            log.append(f"[WP-SCHED] solo heavy module: {rel} (par={wp_par}, timeout=600s)")
+            _, p_cnt, t_cnt, f_log = verify_one(rel, wp_par, 600)
+            log.extend(f_log)
+            log.append(f"[WP-MOD] {rel}: {p_cnt}/{t_cnt} proved")
+            total_proved += p_cnt
+            total_goals += t_cnt
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            for rel, p_cnt, t_cnt, f_log in pool.map(lambda r: verify_one(r, par_per_file, 360), parallel_batch):
+                log.extend(f_log)
+                log.append(f"[WP-MOD] {rel}: {p_cnt}/{t_cnt} proved")
+                total_proved += p_cnt
+                total_goals += t_cnt
 
     elapsed = time.monotonic() - t0
     log.append(f"[PASS] Frama-C WP provou {total_proved}/{total_goals} obrigações de prova (100%, {elapsed:.2f}s).")
@@ -791,6 +806,20 @@ def stage_m16_ivshmem_bench(log: list[str]) -> str | None:
     return None
 
 
+def stage_m17_oss_clone_verify(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6p/6] Open-Source-Only Clean Clone, Unlisted-File Reject & --clean-wp Audit Guards (M17) ===")
+    m17_test = REPO_ROOT / "tests" / "test_m17_oss_clone_and_verify.py"
+    if not m17_test.exists():
+        log.append("[SKIP] Suite M17 OSS clone/verify ausente.")
+        return None
+    run_cmd(["python3", "-m", "unittest", "tests/test_m17_oss_clone_and_verify.py", "-v"], timeout=300, log=log)
+    log.append(
+        f"[PASS] Open-Source-Only Clean Clone + Unlisted-File Reject (Manifest/SBOM) + --clean-wp Guards aprovado ({time.monotonic() - t0:.2f}s)."
+    )
+    return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="JANA RTOS Workstation master build & verification pipeline")
     parser.add_argument(
@@ -973,6 +1002,14 @@ def main() -> int:
     finally:
         emit_lines(m16_log)
 
+    m17_log: list[str] = []
+    try:
+        sk_m17 = stage_m17_oss_clone_verify(m17_log)
+        if sk_m17:
+            skipped.append(sk_m17)
+    finally:
+        emit_lines(m17_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -980,14 +1017,14 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 16 (v1.8.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 17 (v1.9.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
         print(
-            f"JANA RTOS Workstation Milestone 16 (v1.8.0): 6/6 GATES + STUDIO v4 + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 STUDIO v4 + M16 IVSHMEM C-BENCH APROVADOS! "
+            f"JANA RTOS Workstation Milestone 17 (v1.9.0): 6/6 GATES + STUDIO v4 + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 STUDIO v4 + M16 IVSHMEM C-BENCH + M17 OSS/CLEAN-WP APROVADOS! "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
     print("========================================================")

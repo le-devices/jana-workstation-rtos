@@ -12,7 +12,7 @@
 
 O sistema foi projetado para operar como **Pre-launched Real-Time VM** no **ACRN Hypervisor (Hybrid Scenario)** em conjunto com uma **Service VM Linux Workstation**, comunicando-se via **IVSHMEM (`hv-land`)** e **vUART**.
 
-**Linha de Base Consolidada (`v1.7.0` — Milestones 1 a 15 pré-hardware + Milestone 16 `v1.8.0`):** Todos os estágios `[1/6]`..`[6o/6]` aprovados sequencialmente (`0` skips, `0` timeouts WP), `22404/22404` obrigações ACSL provadas, `0` alarmes EVA, `0 of 11006` CBMC, `10/10` TLA+/TLC, `1901/1901` asserções host + Masking MC/DC, `53/53` HLRs, qualificação DO-330 TQL-5 (`14/14`, `7/7` mutantes), kit HIL Intel/ACRN com **benchmark IVSHMEM C puro zero-`fork/exec` (`--mode bench`, `CLOCK_MONOTONIC_RAW`, resolução sub-microssegundo)**, SDK Ring 3 MISRA/`clang-tidy` e JANA Studio v4, com artefatos de release separados por fronteira comercial (manifesto público `Apache-2.0` + SBOM CycloneDX 1.5 vs. pacote restrito SHA-256 em `certification/`).
+**Linha de Base Consolidada (`v1.7.0` — Milestones 1 a 15 pré-hardware + Milestone 16 `v1.8.0` + Milestone 17 `v1.9.0`):** Todos os **21 estágios `[1/6]`..`[6p/6]`** aprovados sequencialmente inclusive em modo **DO-333 uncached `--sequential --clean-wp`** (`-wp-cache none`, `0` skips, `0` timeouts WP, `22404/22404` obrigações ACSL provadas do zero em `876.21s`, total `1332.71s`), `0` alarmes EVA, `0 of 11006` CBMC, `10/10` TLA+/TLC, `1901/1901` asserções host + Masking MC/DC, `53/53` HLRs, qualificação DO-330 TQL-5 (`14/14`, `7/7` mutantes), kit HIL Intel/ACRN com **benchmark IVSHMEM C puro zero-`fork/exec` (`--mode bench`, `CLOCK_MONOTONIC_RAW`, resolução sub-microssegundo)**, SDK Ring 3 MISRA/`clang-tidy`, JANA Studio v4 e **operação 100% limpa open-source-only** (sem `certification/`) + rejeição de arquivos não listados/`*.dump`/*symlinks* em manifesto público `Apache-2.0` e SBOM CycloneDX 1.5.
 
 ---
 
@@ -42,7 +42,7 @@ jana-rtos/
 ├── docs/
 │   ├── README.md                   # Documentação pública de arquitetura e uso (Apache-2.0)
 │   ├── ACRN_HARDWARE_BRINGUP.md    # Guia de bring-up físico Intel x86_64 + ACRN Hybrid Scenario (M7)
-│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1..M16: padrões, anti-padrões e evoluções)
+│   └── LESSONS_LEARNED.md          # Memória técnica Kaizen (M1..M17: padrões, anti-padrões e evoluções)
 ├── configs/acrn/                   # Perfis ACRN Hybrid Scenario XML (referência padrão + VT-d opcional)
 ├── include/jana/                   # Contratos internos C11 + especificações ACSL (TSP, Espaço, HM, Power, IVSHMEM, Drivers Ring 3 VT-d, Slot Loader, POSIX, Shell)
 ├── include/posix/                  # Headers padrão POSIX freestanding (errno.h, fcntl.h, mqueue.h, sys/mman.h, time.h, sched.h, unistd.h, pthread.h, semaphore.h)
@@ -53,13 +53,13 @@ jana-rtos/
 ├── drivers/                        # Drivers vUART, PCI IVSHMEM e partições isoladas Ring 3 VT-d (ring3_eth.c, ring3_vtd_io.c, ring3_nvme.c)
 ├── ide/                            # JANA Studio v4 (M6..M14): IDE Python stdlib + UI offline HTML/JS + bridges nativas + qemu_live.py + sdk_builder.py + studio_v4.py (zero TCB Ring 0)
 ├── sdk/                            # SDK Freestanding Ring 3 (M9..M12): libjana-posix.a, jana_slot.ld.in, 4 exemplos (incl. wcet_jitter_bench) e 2 fault_probes #PF
-├── tests/                          # Testes host + gcov/MC-DC + JANA Studio + release readiness + QEMU Live E2E + SDK pipeline + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 Studio v4 + M16 IVSHMEM C-Bench
+├── tests/                          # Testes host + gcov/MC-DC + JANA Studio + release readiness + QEMU Live E2E + SDK pipeline + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 Studio v4 + M16 IVSHMEM C-Bench + M17 OSS/Clean-WP
 ├── scripts/                        # Setup WSL2, validador ACRN XML, pre-flight deploy, auditoria board/XML Day 1 (acrn_board_audit.py), stress CAST-32A (hil_cast32a_stress.py), manifesto público, SBOM CycloneDX 1.5 (build_sbom.py), qemu_live_runner.py e pipeline (build_and_verify.py, wp_tool.py)
 ├── Makefile                        # Alvos padronizados de build, provas formais e análise estática
 ├── Dockerfile                      # Ambiente reprodutível com todo o toolchain de verificação
 └── certification/                  # [RESTRITO / PROPRIETÁRIO] Pacote de Certificação DO-178C / DO-333 para clientes
     ├── LICENSE-PROPRIETETARY.txt
-    ├── docs/                       # PSAC, HLR, LLR, Formal Spec, Coding Standard, RTM, WCET, MC/DC, SAS v1.7.0 (08), DO-330 TQP/TAS (09/10) e SOI-1..4 (11)
+    ├── docs/                       # PSAC, HLR, LLR, Formal Spec, Coding Standard, RTM, WCET, MC/DC, SAS v1.7.0/v1.9.0 (08), DO-330 TQP/TAS (09/10) e SOI-1..4 (11)
     ├── specs/tla/                  # Especificações formais em TLA+ (TspScheduler, MulticoreTspScheduler, SpscRing, SpaceIsolation, IvshmemIpc, SlotLifecycle, HealthMonitor, PowerManager, Ring3NetDriver, Ring3StorageVtd)
     ├── verification/               # Drivers Frama-C EVA, harness CBMC e regras MISRA cppcheck
     └── scripts/                    # Auditoria de rastreabilidade (check_traceability.py), qualificação TQL-5 (run_tool_qualification.py) e bundle SHA-256 (generate_evidence_bundle.py)
@@ -84,6 +84,7 @@ python3 scripts/build_and_verify.py
 Ou via `make` (após rodar `setup-wsl.sh`):
 ```bash
 make verify
+make verify-clean
 make verify-seq
 make qemu
 make qemu-live
@@ -102,6 +103,7 @@ make sdk-lint
 make m13-test
 make m14-test
 make m16-test
+make m17-test
 make studio-test
 make studio
 make release-check

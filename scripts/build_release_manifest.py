@@ -142,7 +142,38 @@ def build_manifest(version: str = DEFAULT_VERSION) -> dict[str, Any]:
     }
 
 
-def verify_manifest(manifest_path: pathlib.Path) -> tuple[bool, list[str]]:
+def _collect_public_disk_files(repo_root: pathlib.Path) -> tuple[set[str], list[str], list[str]]:
+    disk_files: set[str] = set()
+    dump_files: list[str] = []
+    symlink_entries: list[str] = []
+    for root, dirs, files in os.walk(repo_root):
+        root_p = pathlib.Path(root)
+        kept_dirs: list[str] = []
+        for d in sorted(dirs):
+            if d in EXCLUDED_DIRS:
+                continue
+            dpath = root_p / d
+            if dpath.is_symlink():
+                symlink_entries.append(str(dpath.relative_to(repo_root)).replace("\\", "/"))
+                continue
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
+        for fname in sorted(files):
+            fpath = root_p / fname
+            rel = str(fpath.relative_to(repo_root)).replace("\\", "/")
+            if rel.startswith("certification/"):
+                continue
+            if fpath.is_symlink():
+                symlink_entries.append(rel)
+                continue
+            if fname.endswith(".dump"):
+                dump_files.append(rel)
+                continue
+            disk_files.add(rel)
+    return disk_files, dump_files, symlink_entries
+
+
+def verify_manifest(manifest_path: pathlib.Path, repo_root: pathlib.Path = REPO_ROOT) -> tuple[bool, list[str]]:
     errors: list[str] = []
     if not manifest_path.is_file():
         return False, [f"Manifest file not found: {manifest_path}"]
@@ -182,7 +213,7 @@ def verify_manifest(manifest_path: pathlib.Path) -> tuple[bool, list[str]]:
     if doc.get("file_count") != len(files):
         errors.append(f"file_count mismatch: {doc.get('file_count')} != {len(files)}")
 
-    repo_resolved = REPO_ROOT.resolve()
+    repo_resolved = repo_root.resolve()
     seen_paths: set[str] = set()
     for idx, entry in enumerate(files):
         if not isinstance(entry, dict):
@@ -192,11 +223,11 @@ def verify_manifest(manifest_path: pathlib.Path) -> tuple[bool, list[str]]:
         if not isinstance(rel, str) or not _is_canonical_rel_path(rel):
             errors.append(f"Invalid or non-canonical relative path in manifest: {rel!r}")
             continue
-        if _has_symlink_component(REPO_ROOT, rel):
+        if _has_symlink_component(repo_root, rel):
             errors.append(f"Symlink path not permitted in manifest: {rel}")
             continue
 
-        target = (REPO_ROOT / rel).resolve()
+        target = (repo_root / rel).resolve()
         try:
             canon = target.relative_to(repo_resolved).as_posix()
         except ValueError:
@@ -252,7 +283,7 @@ def verify_manifest(manifest_path: pathlib.Path) -> tuple[bool, list[str]]:
             elf_size = elf_info.get("size_bytes")
             if isinstance(elf_size, bool) or not isinstance(elf_size, int) or elf_size < 0:
                 errors.append(f"Invalid kernel_elf size_bytes: {elf_size!r}")
-            elf_path = REPO_ROOT / "build" / "jana-rtos.elf"
+            elf_path = repo_root / "build" / "jana-rtos.elf"
             if elf_path.is_file():
                 actual_elf_sha = _sha256_file(elf_path)
                 if actual_elf_sha != elf_sha:
@@ -260,6 +291,14 @@ def verify_manifest(manifest_path: pathlib.Path) -> tuple[bool, list[str]]:
                 actual_elf_size = elf_path.stat().st_size
                 if actual_elf_size != elf_size:
                     errors.append(f"Kernel ELF size mismatch: expected {elf_size}, got {actual_elf_size}")
+
+    disk_files, dump_files, symlink_entries = _collect_public_disk_files(repo_root)
+    for srel in symlink_entries:
+        errors.append(f"Symlink entry not permitted on disk: {srel}")
+    for drel in dump_files:
+        errors.append(f"Stray dump file on disk: {drel}")
+    for urel in sorted(disk_files - seen_paths):
+        errors.append(f"Unlisted public file on disk: {urel}")
 
     return len(errors) == 0, errors
 

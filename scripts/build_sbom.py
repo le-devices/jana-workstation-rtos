@@ -208,7 +208,38 @@ def _extract_size_prop(comp: dict[str, Any]) -> int | None:
     return None
 
 
-def verify_sbom(sbom_path: pathlib.Path) -> tuple[bool, list[str]]:
+def _collect_public_disk_files(repo_root: pathlib.Path) -> tuple[set[str], list[str], list[str]]:
+    disk_files: set[str] = set()
+    dump_files: list[str] = []
+    symlink_entries: list[str] = []
+    for root, dirs, files in os.walk(repo_root):
+        root_p = pathlib.Path(root)
+        kept_dirs: list[str] = []
+        for d in sorted(dirs):
+            if d in EXCLUDED_DIRS:
+                continue
+            dpath = root_p / d
+            if dpath.is_symlink():
+                symlink_entries.append(str(dpath.relative_to(repo_root)).replace("\\", "/"))
+                continue
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
+        for fname in sorted(files):
+            fpath = root_p / fname
+            rel = str(fpath.relative_to(repo_root)).replace("\\", "/")
+            if rel.startswith("certification/"):
+                continue
+            if fpath.is_symlink():
+                symlink_entries.append(rel)
+                continue
+            if fname.endswith(".dump"):
+                dump_files.append(rel)
+                continue
+            disk_files.add(rel)
+    return disk_files, dump_files, symlink_entries
+
+
+def verify_sbom(sbom_path: pathlib.Path, repo_root: pathlib.Path = REPO_ROOT) -> tuple[bool, list[str]]:
     errors: list[str] = []
     if not sbom_path.is_file():
         return False, [f"SBOM file not found: {sbom_path}"]
@@ -247,7 +278,7 @@ def verify_sbom(sbom_path: pathlib.Path) -> tuple[bool, list[str]]:
         errors.append("components list must be non-empty")
         return False, errors
 
-    repo_resolved = REPO_ROOT.resolve()
+    repo_resolved = repo_root.resolve()
     seen_names: set[str] = set()
     checked_files = 0
     for idx, c in enumerate(comps):
@@ -281,10 +312,10 @@ def verify_sbom(sbom_path: pathlib.Path) -> tuple[bool, list[str]]:
             if not _is_canonical_rel_path(name):
                 errors.append(f"Invalid or non-canonical file path in SBOM: {name!r}")
                 continue
-            if _has_symlink_component(REPO_ROOT, name):
+            if _has_symlink_component(repo_root, name):
                 errors.append(f"Symlink path not permitted in SBOM: {name}")
                 continue
-            target = (REPO_ROOT / name).resolve()
+            target = (repo_root / name).resolve()
             try:
                 canon = target.relative_to(repo_resolved).as_posix()
             except ValueError:
@@ -323,7 +354,7 @@ def verify_sbom(sbom_path: pathlib.Path) -> tuple[bool, list[str]]:
                 errors.append(f"Duplicate component in SBOM: {name}")
                 continue
             seen_names.add(name)
-            elf_target = REPO_ROOT / "build" / "jana-rtos.elf"
+            elf_target = repo_root / "build" / "jana-rtos.elf"
             if elf_target.is_file():
                 actual_sha = _sha256_file(elf_target)
                 if actual_sha != expected_sha:
@@ -336,6 +367,15 @@ def verify_sbom(sbom_path: pathlib.Path) -> tuple[bool, list[str]]:
 
     if checked_files == 0:
         errors.append("No type='file' components verified")
+
+    disk_files, dump_files, symlink_entries = _collect_public_disk_files(repo_root)
+    for srel in symlink_entries:
+        errors.append(f"Symlink entry not permitted on disk: {srel}")
+    for drel in dump_files:
+        errors.append(f"Stray dump file on disk: {drel}")
+    for urel in sorted(disk_files - seen_names):
+        errors.append(f"Unlisted public file on disk not in SBOM: {urel}")
+
     return len(errors) == 0, errors
 
 
