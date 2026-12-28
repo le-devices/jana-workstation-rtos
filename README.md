@@ -12,7 +12,7 @@
 
 O sistema foi projetado para operar como **Pre-launched Real-Time VM** no **ACRN Hypervisor (Hybrid Scenario)** em conjunto com uma **Service VM Linux Workstation**, comunicando-se via **IVSHMEM (`hv-land`)** e **vUART**.
 
-**Linha de Base Consolidada (`v1.7.0` — Milestones 1 a 15 pré-hardware + Milestone 16 `v1.8.0` em andamento):** Todos os estágios `[1/6]`..`[6o/6]` aprovados sequencialmente (`0` skips, `0` timeouts WP), `22404/22404` obrigações ACSL provadas, `0` alarmes EVA, `0 of 11006` CBMC, `10/10` TLA+/TLC, `1901/1901` asserções host + Masking MC/DC, `53/53` HLRs, qualificação DO-330 TQL-5 (`14/14`, `7/7` mutantes), kit HIL Intel/ACRN com **benchmark IVSHMEM C puro zero-`fork/exec` (`--mode bench`, `CLOCK_MONOTONIC_RAW`, resolução sub-microssegundo)**, SDK Ring 3 MISRA/`clang-tidy` e JANA Studio v4, com artefatos de release separados por fronteira comercial (manifesto público `Apache-2.0` + SBOM CycloneDX 1.5 vs. pacote restrito SHA-256 em `certification/`).
+**Linha de Base Consolidada (`v1.7.0` — Milestones 1 a 15 pré-hardware + Milestone 16 `v1.8.0`):** Todos os estágios `[1/6]`..`[6o/6]` aprovados sequencialmente (`0` skips, `0` timeouts WP), `22404/22404` obrigações ACSL provadas, `0` alarmes EVA, `0 of 11006` CBMC, `10/10` TLA+/TLC, `1901/1901` asserções host + Masking MC/DC, `53/53` HLRs, qualificação DO-330 TQL-5 (`14/14`, `7/7` mutantes), kit HIL Intel/ACRN com **benchmark IVSHMEM C puro zero-`fork/exec` (`--mode bench`, `CLOCK_MONOTONIC_RAW`, resolução sub-microssegundo)**, SDK Ring 3 MISRA/`clang-tidy` e JANA Studio v4, com artefatos de release separados por fronteira comercial (manifesto público `Apache-2.0` + SBOM CycloneDX 1.5 vs. pacote restrito SHA-256 em `certification/`).
 
 ---
 

@@ -9,6 +9,7 @@ JANA RTOS Workstation — Milestone 16 Tests: Pure-C Zero-fork/exec IVSHMEM Benc
 from __future__ import annotations
 
 import json
+import mmap
 import pathlib
 import re
 import shutil
@@ -113,6 +114,27 @@ class TestM16IvshmemBench(unittest.TestCase):
             undef_syms = [line.split()[-1].split("@")[0] for line in nm_proc.stdout.splitlines() if line.strip()]
             for sym in forbidden:
                 self.assertNotIn(sym, undef_syms, msg=f"Forbidden heap symbol linked: {sym}")
+
+        if shutil.which("cppcheck"):
+            cpp_p = subprocess.run(
+                [
+                    "cppcheck",
+                    "--enable=all",
+                    "--std=c11",
+                    "--platform=unix64",
+                    "--suppress=missingIncludeSystem",
+                    "--suppress=normalCheckLevelMaxBranches",
+                    "--suppress=checkersReport",
+                    "--error-exitcode=1",
+                    f"-I{REPO_ROOT / 'include'}",
+                    str(peer_src),
+                ],
+                cwd=str(REPO_ROOT),
+                text=True,
+                capture_output=True,
+                timeout=60,
+            )
+            self.assertEqual(cpp_p.returncode, 0, msg=f"cppcheck failed:\n{cpp_p.stderr}\n{cpp_p.stdout}")
 
         deploy_flow.ensure_native_tools_built()
         self.assertTrue(deploy_flow.LINUX_PEER_BIN.is_file())
@@ -234,6 +256,96 @@ class TestM16IvshmemBench(unittest.TestCase):
             self.assertEqual(rep1["latency_ns"]["min"], rep1["latency_ns"]["max"])
             self.assertEqual(rep1["latency_ns"]["min"], rep1["latency_ns"]["p50"])
             self.assertEqual(rep1["latency_ns"]["min"], rep1["latency_ns"]["p99"])
+
+            # 2c. Full static buffer boundary (--samples 16384 --warmup 16) with rtos-echo-loop --samples 16400
+            echo_full = subprocess.Popen(
+                [peer, "--dev", shm, "--mode", "rtos-echo-loop", "--samples", "16400", "--timeout-ms", "10000", "--poll-us", "0"],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                bfull = subprocess.run(
+                    [
+                        peer,
+                        "--dev",
+                        shm,
+                        "--mode",
+                        "bench",
+                        "--samples",
+                        "16384",
+                        "--warmup",
+                        "16",
+                        "--seq",
+                        "10000",
+                        "--type",
+                        "2",
+                        "--text",
+                        "FULL",
+                        "--poll-us",
+                        "0",
+                        "--timeout-ms",
+                        "10000",
+                    ],
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+                ef_out, ef_err = echo_full.communicate(timeout=15)
+            finally:
+                if echo_full.poll() is None:
+                    echo_full.kill()
+                    echo_full.wait(timeout=5)
+            self.assertEqual(echo_full.returncode, 0, msg=f"echo_full failed: {ef_err}\n{ef_out}")
+            self.assertEqual(bfull.returncode, 0, msg=f"bfull failed: {bfull.stderr}\n{bfull.stdout}")
+            rep_full = json.loads(bfull.stdout)
+            self.assertEqual(rep_full["samples_succeeded"], 16384)
+            self.assertEqual(rep_full["errors"], 0)
+            self.assertFalse(rep_full["aborted_early"])
+            _assert_stats_consistent(self, rep_full["latency_ns"], rep_full["latency_us"], 16384)
+
+            # 2d. UINT64_MAX wrap & boundary seq_start with warmup must remain strictly disjoint
+            for edge_seq in ("18446744073709551615", "18446744069414584315"):
+                echo_w = subprocess.Popen(
+                    [peer, "--dev", shm, "--mode", "rtos-echo-loop", "--samples", "20", "--timeout-ms", "3000"],
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                try:
+                    bw = subprocess.run(
+                        [
+                            peer,
+                            "--dev",
+                            shm,
+                            "--mode",
+                            "bench",
+                            "--samples",
+                            "10",
+                            "--warmup",
+                            "10",
+                            "--seq",
+                            edge_seq,
+                            "--type",
+                            "6",
+                            "--text",
+                            "WRAP",
+                            "--timeout-ms",
+                            "3000",
+                        ],
+                        text=True,
+                        capture_output=True,
+                        timeout=15,
+                    )
+                    echo_w.communicate(timeout=10)
+                finally:
+                    if echo_w.poll() is None:
+                        echo_w.kill()
+                        echo_w.wait(timeout=5)
+                self.assertEqual(bw.returncode, 0, msg=f"edge_seq={edge_seq}: {bw.stderr}\n{bw.stdout}")
+                rep_w = json.loads(bw.stdout)
+                self.assertEqual(rep_w["samples_succeeded"], 10)
+                self.assertEqual(rep_w["errors"], 0)
 
     def test_03_stale_drain_truncation_timeout_uninit_and_cli_edge_cases(self) -> None:
         deploy_flow.ensure_native_tools_built()
@@ -437,7 +549,95 @@ class TestM16IvshmemBench(unittest.TestCase):
             self.assertEqual(rep_mm["timeouts"], 0)
             self.assertIn("mismatch", rep_mm["first_error"].lower())
 
-            # 3f. Invalid CLI arguments must be rejected with exit code 2
+            # 3f. Send-overflow retry path (pre-filled 16-slot LINUX_TO_RTOS ring + delayed echo responder)
+            ovf_shm = str(pathlib.Path(tmp) / "overflow.bin")
+            subprocess.run([peer, "--dev", ovf_shm, "--mode", "init", "--create"], check=True, capture_output=True)
+            for k in range(16):
+                subprocess.run(
+                    [peer, "--dev", ovf_shm, "--mode", "send-linux", "--seq", str(10 + k), "--type", "1", "--text", f"FILL{k}"],
+                    check=True,
+                    capture_output=True,
+                )
+            bench_ovf = subprocess.Popen(
+                [peer, "--dev", ovf_shm, "--mode", "bench", "--samples", "5", "--seq", "500", "--timeout-ms", "3000", "--poll-us", "100"],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            echo_ovf = None
+            try:
+                time.sleep(0.05)
+                echo_ovf = subprocess.Popen(
+                    [peer, "--dev", ovf_shm, "--mode", "rtos-echo-loop", "--samples", "21", "--timeout-ms", "3000", "--poll-us", "0"],
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                ovf_out, ovf_err = bench_ovf.communicate(timeout=15)
+                eovf_out, eovf_err = echo_ovf.communicate(timeout=15)
+            finally:
+                for p_clean in (bench_ovf, echo_ovf):
+                    if p_clean is not None and p_clean.poll() is None:
+                        p_clean.kill()
+                        p_clean.wait(timeout=5)
+            self.assertEqual(bench_ovf.returncode, 0, msg=f"ovf bench failed: {ovf_err}\n{ovf_out}")
+            self.assertEqual(echo_ovf.returncode, 0, msg=f"ovf echo failed: {eovf_err}\n{eovf_out}")
+            rep_ovf = json.loads(ovf_out)
+            self.assertEqual(rep_ovf["samples_succeeded"], 5)
+            self.assertEqual(rep_ovf["errors"], 0)
+            self.assertGreaterEqual(rep_ovf["drained_stale"], 16)
+
+            # 3g. Consecutive-timeout early abort on dead peer (caps dead-peer wait at 16 timeouts)
+            dead_shm = str(pathlib.Path(tmp) / "dead_peer.bin")
+            subprocess.run([peer, "--dev", dead_shm, "--mode", "init", "--create"], check=True, capture_output=True)
+            t_dead0 = time.monotonic()
+            bench_dead = subprocess.run(
+                [peer, "--dev", dead_shm, "--mode", "bench", "--samples", "40", "--timeout-ms", "10", "--poll-us", "500"],
+                text=True,
+                capture_output=True,
+                timeout=15,
+            )
+            self.assertEqual(bench_dead.returncode, 1)
+            rep_dead = json.loads(bench_dead.stdout)
+            self.assertTrue(rep_dead["aborted_early"])
+            self.assertEqual(rep_dead["errors"], 16)
+            self.assertEqual(rep_dead["timeouts"], 16)
+            self.assertEqual(rep_dead["samples_succeeded"], 0)
+            self.assertLess(time.monotonic() - t_dead0, 5.0)
+
+            # 3h. Non-zero --uio-map page offset preserves page 0 untouched (ACRN uio_ivshmem BAR2 map 1)
+            uio_shm = pathlib.Path(tmp) / "uio_bar2_sim.bin"
+            page_sz = mmap.PAGESIZE
+            sentinel = b"BAR0_REGS_UNTOUCHED!"
+            uio_shm.write_bytes(sentinel + b"\x00" * (page_sz - len(sentinel)))
+            subprocess.run(
+                [peer, "--dev", str(uio_shm), "--uio-map", "1", "--mode", "init"],
+                check=True,
+                capture_output=True,
+            )
+            echo_u1 = subprocess.Popen(
+                [peer, "--dev", str(uio_shm), "--uio-map", "1", "--mode", "rtos-echo-loop", "--samples", "8", "--timeout-ms", "3000"],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                b_u1 = subprocess.run(
+                    [peer, "--dev", str(uio_shm), "--uio-map", "1", "--mode", "bench", "--samples", "8", "--timeout-ms", "3000"],
+                    text=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                echo_u1.communicate(timeout=10)
+            finally:
+                if echo_u1.poll() is None:
+                    echo_u1.kill()
+                    echo_u1.wait(timeout=5)
+            self.assertEqual(b_u1.returncode, 0, msg=b_u1.stderr or b_u1.stdout)
+            self.assertEqual(json.loads(b_u1.stdout)["samples_succeeded"], 8)
+            self.assertEqual(uio_shm.read_bytes()[: len(sentinel)], sentinel)
+
+            # 3i. Invalid CLI arguments must be rejected with exit code 2
             bad_invocations = [
                 ["--dev", shm, "--mode", "bench", "--samples", "0"],
                 ["--dev", shm, "--mode", "bench", "--samples", "-5"],
@@ -445,7 +645,10 @@ class TestM16IvshmemBench(unittest.TestCase):
                 ["--dev", shm, "--mode", "bench", "--samples", "abc"],
                 ["--dev", shm, "--mode", "bench", "--timeout-ms", "0"],
                 ["--dev", shm, "--mode", "bench", "--poll-us", "-1"],
+                ["--dev", shm, "--mode", "bench", "--poll-us", "1000001"],
                 ["--dev", shm, "--mode", "bench", "--warmup", "1025"],
+                ["--dev", shm, "--mode", "bench", "--uio-map", "-1"],
+                ["--dev", shm, "--mode", "bench", "--uio-map", "17"],
                 ["--dev", shm, "--mode", "bench", "--seq", "-1"],
                 ["--dev", shm, "--mode", "bench", "--samples"],
                 ["--dev", shm, "--mode", "unknown_mode"],
@@ -534,7 +737,37 @@ class TestM16IvshmemBench(unittest.TestCase):
             self.assertEqual(rep_leg["config"]["ivshmem_mode"], "legacy-fork")
             self.assertFalse(rep_leg["config"]["zero_fork_exec"])
 
-            # 4c. CLI & API validation edge cases
+            # 4c. acrn-hw high-volume (>1000 samples/phase) verifies disjoint Phase A/B seq_start & uio_map=1
+            shm_u1 = str(pathlib.Path(tmp) / "uio1_sim.bin")
+            subprocess.run([peer, "--dev", shm_u1, "--uio-map", "1", "--mode", "init", "--create"], check=True, capture_output=True)
+            echo_hi = subprocess.Popen(
+                [peer, "--dev", shm_u1, "--uio-map", "1", "--mode", "rtos-echo-loop", "--samples", "2200", "--timeout-ms", "10000"],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                rep_hi = hil_cast32a_stress.run_acrn_hw_stress(
+                    uio_dev=shm_u1,
+                    samples=1100,
+                    cpu_workers=0,
+                    mem_mb=0,
+                    stress_cpus=None,
+                    poll_us=0,
+                    ivshmem_mode="c-bench",
+                    uio_map=1,
+                )
+                echo_hi.communicate(timeout=15)
+            finally:
+                if echo_hi.poll() is None:
+                    echo_hi.kill()
+                    echo_hi.wait(timeout=5)
+            self.assertTrue(rep_hi["overall_pass"], msg=json.dumps(rep_hi["invariants"], indent=2))
+            self.assertEqual(rep_hi["config"]["uio_map"], 1)
+            self.assertEqual(rep_hi["baseline"]["ivshmem"]["samples_succeeded"], 1100)
+            self.assertEqual(rep_hi["stressed"]["ivshmem"]["samples_succeeded"], 1100)
+
+            # 4d. CLI & API validation edge cases
             with self.assertRaises(ValueError):
                 hil_cast32a_stress.run_acrn_hw_stress(uio_dev=shm, samples=0)
             with self.assertRaises(ValueError):
@@ -542,12 +775,21 @@ class TestM16IvshmemBench(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hil_cast32a_stress.run_acrn_hw_stress(uio_dev=shm, samples=2, poll_us=-1)
             with self.assertRaises(ValueError):
+                hil_cast32a_stress.run_acrn_hw_stress(uio_dev=shm, samples=2, poll_us=1000001)
+            with self.assertRaises(ValueError):
+                hil_cast32a_stress.run_acrn_hw_stress(uio_dev=shm, samples=2, uio_map=-1)
+            with self.assertRaises(ValueError):
+                hil_cast32a_stress.run_acrn_hw_stress(uio_dev=shm, samples=2, uio_map=17)
+            with self.assertRaises(ValueError):
                 hil_cast32a_stress.run_acrn_hw_stress(uio_dev=shm, samples=2, ivshmem_mode="invalid")
 
             for bad_cli in (
                 ["--target", "qemu-live", "--samples", "0"],
                 ["--target", "qemu-live", "--samples", "16385"],
                 ["--target", "qemu-live", "--samples", "2", "--poll-us", "-1"],
+                ["--target", "qemu-live", "--samples", "2", "--poll-us", "1000001"],
+                ["--target", "acrn-hw", "--uio-dev", shm, "--samples", "2", "--uio-map", "-1"],
+                ["--target", "acrn-hw", "--uio-dev", shm, "--samples", "2", "--uio-map", "17"],
             ):
                 p = subprocess.run(
                     ["python3", str(SCRIPTS_DIR / "hil_cast32a_stress.py"), *bad_cli],

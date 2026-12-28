@@ -74,7 +74,7 @@ O validador verifica:
 4. **Compilar e conectar o peer Linux e o JANA Studio:**
    ```bash
    make studio-native
-   ./build/ide/jana_linux_peer --dev /dev/uio0 status
+   ./build/ide/jana_linux_peer --dev /dev/uio0 --mode status
    make studio
    ```
    Abra **JANA Studio** em `http://127.0.0.1:8765` (executando integralmente no Linux — zero *footprint* na TCB em Ring 0 do RTOS).
@@ -127,11 +127,11 @@ Valida ausência de interferência da *Service VM* Linux (carga de CPU + *thrash
 make hil-stress
 make ivshmem-bench
 
-# Benchmark C puro direto sobre /dev/uio0 (zero fork/exec, resolução sub-microssegundo):
-./build/ide/jana_linux_peer --dev /dev/uio0 --mode bench --samples 1000 --warmup 20 --poll-us 0
+# Benchmark C puro direto sobre /dev/uio0 (zero fork/exec, resolução sub-microssegundo; use --uio-map 1 se BAR0 for map 0 e BAR2 for map 1):
+./build/ide/jana_linux_peer --dev /dev/uio0 --uio-map 1 --mode bench --samples 1000 --warmup 20 --poll-us 0
 
-# Execução Day 1 na Service VM Linux sobre hardware físico Intel + ACRN:
-python3 scripts/hil_cast32a_stress.py --target acrn-hw --uio-dev /dev/uio0 \
+# Execução Day 1 na Service VM Linux sobre hardware físico Intel + ACRN (ajuste --uio-map 1 conforme sysfs /sys/class/uio/uio0/maps):
+python3 scripts/hil_cast32a_stress.py --target acrn-hw --uio-dev /dev/uio0 --uio-map 1 \
   --stress-cpus 0,1 --cpu-workers 2 --mem-mb 32 --samples 200 --poll-us 0 \
   --max-interference-ratio 1.25 \
   --out-json build/hil/cast32a_hw.json --out-md build/hil/cast32a_hw.md

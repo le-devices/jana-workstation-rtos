@@ -248,6 +248,8 @@ class StressLoadController:
 
 
 JANA_BENCH_MAX_SAMPLES = 16384
+JANA_BENCH_MAX_POLL_US = 1_000_000
+JANA_UIO_MAP_MAX = 16
 
 
 def _run_peer(peer_bin: str, args: list[str], allow_empty: bool = False) -> dict[str, Any]:
@@ -273,6 +275,7 @@ def _run_peer_bench(
     msg_type: int = 12,
     recv_timeout_s: float = 5.0,
     poll_us: int = 0,
+    uio_map: int = 0,
 ) -> dict[str, Any]:
     """Run a single zero-fork/exec pure-C batch benchmark invocation via jana_linux_peer --mode bench."""
     timeout_ms = max(1, min(600000, int(round(recv_timeout_s * 1000.0))))
@@ -296,6 +299,8 @@ def _run_peer_bench(
         "--poll-us",
         str(poll_us),
     ]
+    if uio_map > 0:
+        cmd.extend(["--uio-map", str(uio_map)])
     proc = subprocess.run(cmd, cwd=str(REPO_ROOT), text=True, capture_output=True, timeout=proc_timeout)
     if proc.returncode == 2:
         raise RuntimeError(f"jana_linux_peer --mode bench invalid arguments (rc=2): {proc.stderr}")
@@ -318,18 +323,22 @@ def _run_ivshmem_phase(
     recv_timeout_s: float = 5.0,
     poll_us: int = 0,
     ivshmem_mode: str = "c-bench",
+    uio_map: int = 0,
 ) -> dict[str, Any]:
     """Execute N IVSHMEM Linux->RTOS->Linux ACK round-trips and record latency stats in ns and us."""
     if int(samples) < 1:
         raise ValueError(f"samples must be >= 1 (got {samples})")
-    if int(poll_us) < 0:
-        raise ValueError(f"poll_us must be >= 0 (got {poll_us})")
+    if int(poll_us) < 0 or int(poll_us) > JANA_BENCH_MAX_POLL_US:
+        raise ValueError(f"poll_us must be 0..{JANA_BENCH_MAX_POLL_US} (got {poll_us})")
+    if int(uio_map) < 0 or int(uio_map) > JANA_UIO_MAP_MAX:
+        raise ValueError(f"uio_map must be 0..{JANA_UIO_MAP_MAX} (got {uio_map})")
     if float(recv_timeout_s) <= 0.0:
         raise ValueError(f"recv_timeout_s must be > 0 (got {recv_timeout_s})")
     if ivshmem_mode not in ("c-bench", "legacy-fork"):
         raise ValueError(f"Unsupported ivshmem_mode: {ivshmem_mode!r}")
     samples = int(samples)
     poll_us = int(poll_us)
+    uio_map = int(uio_map)
 
     if ivshmem_mode == "c-bench":
         if samples > JANA_BENCH_MAX_SAMPLES:
@@ -343,6 +352,7 @@ def _run_ivshmem_phase(
             msg_type=msg_type,
             recv_timeout_s=recv_timeout_s,
             poll_us=poll_us,
+            uio_map=uio_map,
         )
         first_err = str(res.get("first_error") or "")
         return {
@@ -351,11 +361,13 @@ def _run_ivshmem_phase(
             "zero_fork_exec": bool(res.get("zero_fork_exec", True)),
             "clock": str(res.get("clock") or "CLOCK_MONOTONIC_RAW"),
             "poll_us": int(res.get("poll_us", poll_us)),
+            "uio_map": uio_map,
             "samples_requested": int(res.get("samples_requested", samples)),
             "samples_succeeded": int(res.get("samples_succeeded", 0)),
             "drained_stale": int(res.get("drained_stale", 0)),
             "errors": int(res.get("errors", 0)),
             "timeouts": int(res.get("timeouts", 0)),
+            "aborted_early": bool(res.get("aborted_early", False)),
             "error_details": [first_err] if first_err else [],
             "rtos_hb_before": int(res.get("rtos_hb_before", 0)),
             "rtos_hb_after": int(res.get("rtos_hb_after", 0)),
@@ -369,14 +381,15 @@ def _run_ivshmem_phase(
     errors = 0
     timeouts = 0
     error_details: list[str] = []
+    map_args = ["--uio-map", str(uio_map)] if uio_map > 0 else []
 
-    st_before = _run_peer(peer_bin, ["--dev", dev_path, "--mode", "status"])
-    _run_peer(peer_bin, ["--dev", dev_path, "--mode", "handshake"])
+    st_before = _run_peer(peer_bin, ["--dev", dev_path, *map_args, "--mode", "status"])
+    _run_peer(peer_bin, ["--dev", dev_path, *map_args, "--mode", "handshake"])
 
     # Drain any stale unread RTOS->Linux frames left from previous sessions so seqs stay aligned
     drained_stale = 0
     for _ in range(64):
-        stale = _run_peer(peer_bin, ["--dev", dev_path, "--mode", "recv-linux"], allow_empty=True)
+        stale = _run_peer(peer_bin, ["--dev", dev_path, *map_args, "--mode", "recv-linux"], allow_empty=True)
         if stale.get("status") != 0:
             break
         drained_stale += 1
@@ -391,6 +404,7 @@ def _run_ivshmem_phase(
             [
                 "--dev",
                 dev_path,
+                *map_args,
                 "--mode",
                 "send-linux",
                 "--seq",
@@ -404,7 +418,7 @@ def _run_ivshmem_phase(
         deadline = time.monotonic() + recv_timeout_s
         recv: dict[str, Any] = {"status": -1}
         while time.monotonic() < deadline:
-            cand = _run_peer(peer_bin, ["--dev", dev_path, "--mode", "recv-linux"], allow_empty=True)
+            cand = _run_peer(peer_bin, ["--dev", dev_path, *map_args, "--mode", "recv-linux"], allow_empty=True)
             if cand.get("status") == 0:
                 if cand.get("seq") == seq:
                     recv = cand
@@ -432,18 +446,20 @@ def _run_ivshmem_phase(
                 timeouts += 1
             error_details.append(f"seq={seq} expected={expected!r} got={recv!r}")
 
-    st_after = _run_peer(peer_bin, ["--dev", dev_path, "--mode", "status"])
+    st_after = _run_peer(peer_bin, ["--dev", dev_path, *map_args, "--mode", "status"])
     return {
         "phase": phase_tag,
         "measurement_mode": "legacy-fork",
         "zero_fork_exec": False,
         "clock": "time.perf_counter_ns",
         "poll_us": 10000,
+        "uio_map": uio_map,
         "samples_requested": samples,
         "samples_succeeded": len(latencies_us),
         "drained_stale": drained_stale,
         "errors": errors,
         "timeouts": timeouts,
+        "aborted_early": False,
         "error_details": error_details[:5],
         "rtos_hb_before": int(st_before.get("rtos_hb", 0)),
         "rtos_hb_after": int(st_after.get("rtos_hb", 0)),
@@ -499,14 +515,16 @@ def run_qemu_live_stress(
         raise ValueError(f"samples must be >= 1 (got {samples})")
     if int(cpu_workers) < 0 or int(mem_mb) < 0:
         raise ValueError("cpu_workers and mem_mb must be >= 0")
-    if int(poll_us) < 0:
-        raise ValueError(f"poll_us must be >= 0 (got {poll_us})")
+    if int(poll_us) < 0 or int(poll_us) > JANA_BENCH_MAX_POLL_US:
+        raise ValueError(f"poll_us must be 0..{JANA_BENCH_MAX_POLL_US} (got {poll_us})")
     if ivshmem_mode not in ("c-bench", "legacy-fork"):
         raise ValueError(f"Unsupported ivshmem_mode: {ivshmem_mode!r}")
     if ivshmem_mode == "c-bench" and int(samples) > JANA_BENCH_MAX_SAMPLES:
         raise ValueError(f"samples must be <= {JANA_BENCH_MAX_SAMPLES} in c-bench mode (got {samples})")
     samples = int(samples)
     poll_us = int(poll_us)
+    base_seq_start = 1000
+    stress_seq_start = base_seq_start + max(1000, samples + 1000)
     deploy_flow.ensure_native_tools_built()
     peer_bin = str(deploy_flow.LINUX_PEER_BIN)
 
@@ -543,7 +561,7 @@ def run_qemu_live_stress(
             shm_path,
             samples=samples,
             phase_tag="BASE",
-            seq_start=1000,
+            seq_start=base_seq_start,
             recv_timeout_s=recv_timeout_s,
             poll_us=poll_us,
             ivshmem_mode=ivshmem_mode,
@@ -563,7 +581,7 @@ def run_qemu_live_stress(
                 shm_path,
                 samples=samples,
                 phase_tag="STRS",
-                seq_start=2000,
+                seq_start=stress_seq_start,
                 recv_timeout_s=recv_timeout_s,
                 poll_us=poll_us,
                 ivshmem_mode=ivshmem_mode,
@@ -709,20 +727,26 @@ def run_acrn_hw_stress(
     poll_us: int = 0,
     ivshmem_mode: str = "c-bench",
     recv_timeout_s: float = 5.0,
+    uio_map: int = 0,
 ) -> dict[str, Any]:
     """Run CAST-32A stress harness on a physical Intel/ACRN Linux Service VM (/dev/uio0)."""
     if int(samples) < 1:
         raise ValueError(f"samples must be >= 1 (got {samples})")
     if int(cpu_workers) < 0 or int(mem_mb) < 0:
         raise ValueError("cpu_workers and mem_mb must be >= 0")
-    if int(poll_us) < 0:
-        raise ValueError(f"poll_us must be >= 0 (got {poll_us})")
+    if int(poll_us) < 0 or int(poll_us) > JANA_BENCH_MAX_POLL_US:
+        raise ValueError(f"poll_us must be 0..{JANA_BENCH_MAX_POLL_US} (got {poll_us})")
+    if int(uio_map) < 0 or int(uio_map) > JANA_UIO_MAP_MAX:
+        raise ValueError(f"uio_map must be 0..{JANA_UIO_MAP_MAX} (got {uio_map})")
     if ivshmem_mode not in ("c-bench", "legacy-fork"):
         raise ValueError(f"Unsupported ivshmem_mode: {ivshmem_mode!r}")
     if ivshmem_mode == "c-bench" and int(samples) > JANA_BENCH_MAX_SAMPLES:
         raise ValueError(f"samples must be <= {JANA_BENCH_MAX_SAMPLES} in c-bench mode (got {samples})")
     samples = int(samples)
     poll_us = int(poll_us)
+    uio_map = int(uio_map)
+    base_seq_start = 5000
+    stress_seq_start = base_seq_start + max(1000, samples + 1000)
     deploy_flow.ensure_native_tools_built()
     peer_bin = str(deploy_flow.LINUX_PEER_BIN)
     if not pathlib.Path(uio_dev).exists():
@@ -733,10 +757,11 @@ def run_acrn_hw_stress(
         uio_dev,
         samples=samples,
         phase_tag="HWB",
-        seq_start=5000,
+        seq_start=base_seq_start,
         recv_timeout_s=recv_timeout_s,
         poll_us=poll_us,
         ivshmem_mode=ivshmem_mode,
+        uio_map=uio_map,
     )
 
     stress = StressLoadController(cpu_workers=cpu_workers, mem_mb=mem_mb, stress_cpus=stress_cpus)
@@ -748,10 +773,11 @@ def run_acrn_hw_stress(
             uio_dev,
             samples=samples,
             phase_tag="HWS",
-            seq_start=6000,
+            seq_start=stress_seq_start,
             recv_timeout_s=recv_timeout_s,
             poll_us=poll_us,
             ivshmem_mode=ivshmem_mode,
+            uio_map=uio_map,
         )
     finally:
         stress.stop()
@@ -812,6 +838,7 @@ def run_acrn_hw_stress(
             "ivshmem_mode": ivshmem_mode,
             "zero_fork_exec": ivshmem_mode == "c-bench",
             "poll_us": poll_us,
+            "uio_map": uio_map,
             "max_ivshmem_p99_us": max_ivshmem_p99_us,
             "max_interference_ratio": max_interference_ratio,
         },
@@ -887,6 +914,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="JANA RTOS Workstation CAST-32A / AMC 20-193 stress & WCET/jitter harness")
     parser.add_argument("--target", choices=["qemu-live", "acrn-hw"], default="qemu-live", help="Execution target")
     parser.add_argument("--uio-dev", default="/dev/uio0", help="IVSHMEM /dev/uioX device path for --target acrn-hw")
+    parser.add_argument(
+        "--uio-map",
+        type=int,
+        default=0,
+        help="Linux UIO map index for /dev/uioX (0 = default/backing file, 1 = BAR2 on uio_ivshmem where BAR0 is map 0)",
+    )
     parser.add_argument("--vuart-tcp", default=None, help="Optional host:port vUART TCP bridge for --target acrn-hw")
     parser.add_argument("--samples", type=int, default=8, help="IVSHMEM round-trip samples per phase")
     parser.add_argument("--cpu-workers", type=int, default=1, help="Number of Service VM CPU stress worker processes")
@@ -922,8 +955,10 @@ def main() -> int:
         parser.error(f"--samples must be <= {JANA_BENCH_MAX_SAMPLES} in c-bench mode")
     if args.cpu_workers < 0 or args.mem_mb < 0:
         parser.error("--cpu-workers and --mem-mb must be >= 0")
-    if args.poll_us < 0:
-        parser.error("--poll-us must be >= 0")
+    if args.poll_us < 0 or args.poll_us > JANA_BENCH_MAX_POLL_US:
+        parser.error(f"--poll-us must be 0..{JANA_BENCH_MAX_POLL_US}")
+    if args.uio_map < 0 or args.uio_map > JANA_UIO_MAP_MAX:
+        parser.error(f"--uio-map must be 0..{JANA_UIO_MAP_MAX}")
 
     if args.target == "qemu-live":
         report = run_qemu_live_stress(
@@ -949,6 +984,7 @@ def main() -> int:
             max_interference_ratio=args.max_interference_ratio,
             poll_us=args.poll_us,
             ivshmem_mode=args.ivshmem_mode,
+            uio_map=args.uio_map,
         )
 
     if args.out_json:
