@@ -53,19 +53,49 @@ def _parse_makefile_targets(makefile_text: str) -> set[str]:
 
 def _extract_make_invocations(text: str) -> set[str]:
     found: set[str] = set()
-    for line in text.splitlines():
+    # Join backslash-continued shell lines first so multi-line apt-get install lists stay single commands
+    logical_lines: list[str] = []
+    buf = ""
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip()
+        if line.endswith("\\"):
+            buf += line[:-1] + " "
+        else:
+            logical_lines.append(buf + line)
+            buf = ""
+    if buf:
+        logical_lines.append(buf)
+
+    opts_with_arg = {"-C", "-f", "-I", "-j", "-l", "-o", "-W"}
+    for line in logical_lines:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        m = re.match(r"^(?:run:\s*)?make\s+(.+)$", stripped)
-        if not m:
-            continue
-        for tok in m.group(1).split():
-            if tok.startswith("#"):
-                break
-            if tok.startswith("-") or "=" in tok or tok in ("&&", "||", ";", "|", "\\"):
+        if stripped.startswith("run:"):
+            stripped = stripped[4:].strip()
+        # Split into shell command segments separated by &&, ||, ;, or |
+        for seg in re.split(r"\s*(?:&&|\|\||;|\|)\s*", stripped):
+            seg = seg.split("#", 1)[0].strip()
+            if not seg:
                 continue
-            found.add(tok)
+            tokens = seg.split()
+            # Skip leading KEY=VAL env assignments
+            idx = 0
+            while idx < len(tokens) and "=" in tokens[idx] and not tokens[idx].startswith("-"):
+                idx += 1
+            if idx >= len(tokens) or tokens[idx] != "make":
+                continue
+            idx += 1
+            while idx < len(tokens):
+                tok = tokens[idx]
+                if tok in opts_with_arg:
+                    idx += 2
+                    continue
+                if tok.startswith("-") or "=" in tok:
+                    idx += 1
+                    continue
+                found.add(tok)
+                idx += 1
     return found
 
 
@@ -142,6 +172,8 @@ class TestM18CiAndSdkGuide(unittest.TestCase):
         combined_runs = "\n".join(all_run_cmds)
         required_ci_markers = [
             "test ! -d certification",
+            "update-alternatives --set gcc /usr/bin/gcc-14",
+            "finally:",
             "make kernel",
             "stage_host_tests",
             "make clang-tidy",
@@ -159,6 +191,7 @@ class TestM18CiAndSdkGuide(unittest.TestCase):
             "make isolation-test",
             "make m12-test",
             "make m13-test",
+            "make studio-test",
             "make m14-test",
             "make m16-test",
             "make m18-test",
@@ -167,15 +200,32 @@ class TestM18CiAndSdkGuide(unittest.TestCase):
         for marker in required_ci_markers:
             self.assertIn(marker, combined_runs, msg=f"CI workflow missing required check: {marker}")
 
+        # Verify _extract_make_invocations handles chained commands, flags and line continuations accurately
+        self.assertEqual(_extract_make_invocations("foo && make kernel && echo done"), {"kernel"})
+        self.assertEqual(_extract_make_invocations("make -j 4 RELEASE_VERSION=1.10.0 release-check sbom"), {"release-check", "sbom"})
+        self.assertEqual(_extract_make_invocations("sudo apt-get install -y \\\n  make \\\n  gcc-14"), set())
+
         # Every make target and script referenced in ci.yml must actually exist
-        mk_targets = _parse_makefile_targets(MAKEFILE_PATH.read_text(encoding="utf-8"))
+        mk_src = MAKEFILE_PATH.read_text(encoding="utf-8")
+        mk_targets = _parse_makefile_targets(mk_src)
         ci_make_targets = _extract_make_invocations(combined_runs)
         self.assertGreater(len(ci_make_targets), 10)
         for tgt in sorted(ci_make_targets):
             self.assertIn(tgt, mk_targets, msg=f"CI references nonexistent Makefile target: {tgt}")
 
+        # Ubuntu 24.04 cppcheck 2.13.0 lacks staticFunction (added in 2.17): cppcheck-oss must suppress unmatchedSuppression
+        self.assertIn("--suppress=unmatchedSuppression", mk_src)
+
         for script_rel in sorted(set(re.findall(r"scripts/[A-Za-z0-9_.-]+\.py", combined_runs))):
             self.assertTrue((REPO_ROOT / script_rel).is_file(), msg=f"CI references missing script: {script_rel}")
+
+        # Every dotted unittest target referenced in ci.yml must actually load
+        unittest_targets = sorted(set(re.findall(r"\btests\.test_[A-Za-z0-9_.]+\b", combined_runs)))
+        self.assertGreaterEqual(len(unittest_targets), 2)
+        loader = unittest.defaultTestLoader
+        for ut_name in unittest_targets:
+            suite = loader.loadTestsFromName(ut_name)
+            self.assertGreater(suite.countTestCases(), 0, msg=f"CI unittest target resolved to 0 tests: {ut_name}")
 
         # Verify stage [6q/6] is registered in master pipeline
         bav_src = (REPO_ROOT / "scripts" / "build_and_verify.py").read_text(encoding="utf-8")
@@ -274,6 +324,7 @@ class TestM18CiAndSdkGuide(unittest.TestCase):
             "New Ring 3 App",
             "JANA Studio v4",
             "QEMU",
+            "build/jana-rtos-live.elf",
             "target remote",
             "wcet_jitter_bench",
             "jana_linux_peer",
@@ -310,12 +361,23 @@ class TestM18CiAndSdkGuide(unittest.TestCase):
         for tgt in sorted(guide_make_targets):
             self.assertIn(tgt, mk_targets, msg=f"SDK guide references nonexistent Makefile target: {tgt}")
 
-        # Verify every `/api/...` route mentioned in guide exists in ide/server.py
+        # Verify every `/api/...` route (and its GET/POST HTTP method) mentioned in guide exists in ide/server.py
         server_src = IDE_SERVER_PATH.read_text(encoding="utf-8")
+        idx_get = server_src.index("def do_GET(")
+        idx_post = server_src.index("def do_POST(")
+        get_body = server_src[idx_get:idx_post]
+        post_body = server_src[idx_post:]
+
         api_routes = sorted(set(re.findall(r"/api/[a-z0-9_/-]+", text)))
         self.assertGreater(len(api_routes), 10)
         for route in api_routes:
             self.assertIn(f'"{route}"', server_src, msg=f"SDK guide references unknown Studio API route: {route}")
+
+        method_routes = re.findall(r"\b(GET|POST)\s+(/api/[a-z0-9_/-]+)", text)
+        self.assertGreater(len(method_routes), 10)
+        for method, route in method_routes:
+            haystack = get_body if method == "GET" else post_body
+            self.assertIn(f'"{route}"', haystack, msg=f"SDK guide HTTP method mismatch for {method} {route}")
 
         # Verify every `scripts/*.py` mentioned in guide exists on disk
         for script_rel in sorted(set(re.findall(r"scripts/[A-Za-z0-9_.-]+\.py", text))):

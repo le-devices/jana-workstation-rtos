@@ -51,7 +51,9 @@ jobs:
           if [ "${GCC_MAJOR}" -lt 14 ]; then
             sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100 \
               --slave /usr/bin/gcov gcov /usr/bin/gcov-14
+            sudo update-alternatives --set gcc /usr/bin/gcc-14
           fi
+          test "$(gcc -dumpversion | cut -d. -f1)" -ge 14
           gcc --version
           gcov --version
           clang-tidy --version
@@ -62,7 +64,17 @@ jobs:
 
       - name: Run host unit tests with gcov line (>=95%) and MC/DC (>=85%) gates
         run: |
-          python3 -c "import sys; sys.path.insert(0, 'scripts'); import build_and_verify as bv; log = []; bv.stage_host_tests(log); print('\n'.join(log))"
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, "scripts")
+          import build_and_verify as bv
+
+          log = []
+          try:
+              bv.stage_host_tests(log)
+          finally:
+              print("\n".join(log), flush=True)
+          PY
 
       - name: Run clang-tidy static analysis on kernel/POSIX/shell/drivers
         run: make clang-tidy
@@ -107,12 +119,13 @@ jobs:
       - name: Verify open-source boundary (certification/ absent)
         run: test ! -d certification
 
-      - name: Install QEMU, GRUB, GDB and JANA Studio v4 runtime toolchain
+      - name: Install QEMU, GRUB, GDB, GCC 14 and JANA Studio v4 runtime toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             binutils \
             build-essential \
+            gcc-14 \
             clang \
             clang-tidy \
             clangd \
@@ -126,6 +139,14 @@ jobs:
             python3 \
             qemu-system-x86 \
             xorriso
+          GCC_MAJOR="$(gcc -dumpversion | cut -d. -f1)"
+          if [ "${GCC_MAJOR}" -lt 14 ]; then
+            sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100 \
+              --slave /usr/bin/gcov gcov /usr/bin/gcov-14
+            sudo update-alternatives --set gcc /usr/bin/gcc-14
+          fi
+          test "$(gcc -dumpversion | cut -d. -f1)" -ge 14
+          gcc --version
 
       - name: Build freestanding x86_64 ELF64 kernel and native Studio/IVSHMEM binaries
         run: make kernel studio-native
@@ -150,6 +171,9 @@ jobs:
 
       - name: Pure-C zero-fork/exec IVSHMEM benchmark (--mode bench) and CAST-32A integration
         run: make m16-test
+
+      - name: JANA Studio IDE suite (LSP/clangd, ACRN XML, codegen, debugger, shell)
+        run: make studio-test
 
       - name: JANA Studio v4 tests (Ring 3 Wizard, RDTSC Jitter SVG, Multi-Slot 0..3 Board, Session Report)
         run: make m14-test

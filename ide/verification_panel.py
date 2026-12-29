@@ -316,6 +316,7 @@ def run_cppcheck_panel() -> dict[str, Any]:
                 "--suppress=missingIncludeSystem",
                 "--suppress=unusedFunction",
                 "--suppress=staticFunction",
+                "--suppress=unmatchedSuppression",
             ]
         )
     cmd.extend(STATIC_CHECK_SOURCES)

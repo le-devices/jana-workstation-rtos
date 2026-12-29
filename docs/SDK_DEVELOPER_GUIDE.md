@@ -153,7 +153,7 @@ python3 scripts/jana_app_build.py --all --slot 0
 python3 scripts/jana_app_build.py --app pid_controller --slot 0
 
 # Arquivo C11 customizado no Slot 1 (endereços .text=0x04101000, .data=0x04104000)
-python3 scripts/jana_app_build.py --src /tmp/my_sensor_app/main.c --slot 1
+python3 scripts/jana_app_build.py --app my_sensor_app --src /tmp/my_sensor_app/main.c --slot 1
 
 # Forçar recompilação de build/sdk/libjana-posix.a
 python3 scripts/jana_app_build.py --app wcet_jitter_bench --slot 0 --force
@@ -223,7 +223,7 @@ python3 scripts/qemu_live_runner.py --smoke-test
 ```
 
 ### 6.2 Ciclo Manual no Shell Ring 3 via vUART
-Com o QEMU vivo conectado (ou via `POST /api/qemu/live/shell` no JANA Studio), os comandos de manutenção controlam o ciclo de vida dos slots:
+Com o QEMU vivo conectado (ou via `POST /api/qemu/live/shell` no JANA Studio) e um ELF64 assinado já depositado no *mailbox* IVSHMEM (`0x2000`, por exemplo via `POST /api/sdk/one-click`, `POST /api/sdk/custom-run` ou `POST /api/studio/wizard/run`), os comandos de manutenção controlam o ciclo de vida dos slots:
 
 ```text
 mode maint
@@ -241,13 +241,14 @@ Na desinstalação, confirme a presença de `slot_hw_scrubbed=OK` (sanitização
 
 ### 6.3 Depuração Interativa no Studio e via GDB CLI
 - **No JANA Studio:**
-  - Use `POST /api/debug/attach-qemu-live` para conectar ao GDB stub vivo do QEMU, ler registradores x86_64 (`rip`, `rsp`, `eflags`, `cs`, `ss`) e resolver simbolicamente o endereço `RIP` contra `build/jana-rtos.elf` (`addr2line`/`nm`).
+  - Use `POST /api/debug/attach-qemu-live` para conectar ao GDB stub vivo do QEMU, ler registradores x86_64 (`rip`, `rsp`, `eflags`, `cs`, `ss`) e resolver simbolicamente o endereço `RIP` contra `build/jana-rtos-live.elf` (`addr2line`/`nm`, o ELF efetivamente inicializado por `make qemu-live`).
   - Para inspeção passo a passo com **Run/Pause/Continue/Step Over/Step Into/Step Out**, **Data Watchpoints**, threads POSIX (`PTHREAD_PRIO_PROTECT` + semáforos) e filas (`mq_*`/SPSC/IVSHMEM), utilize `POST /api/debug/start`, `POST /api/debug/control`, `POST /api/debug/breakpoint`, `POST /api/debug/watchpoint` e o stream SSE `GET /api/debug/stream`.
   - Para decodificar endereços de falha capturados no Health Monitor, utilize `POST /api/hm/resolve-rip`.
-- **Via GDB CLI diretamente contra o stub QEMU:**
+- **Via GDB CLI diretamente contra o stub QEMU (`make qemu-live`):**
   ```bash
-  gdb build/jana-rtos.elf
+  gdb build/jana-rtos-live.elf
   (gdb) target remote 127.0.0.1:1234
+  (gdb) add-symbol-file build/sdk/apps/pid_controller_slot0.elf
   (gdb) info registers rip rsp cs ss eflags
   (gdb) x/16i $rip
   (gdb) continue
@@ -329,7 +330,7 @@ make m16-test    # Pure-C --mode bench + boundaries + CAST-32A (tests/test_m16_i
 
 O repositório público executa automaticamente [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) em cada `push` e `pull_request` para `main` (modo *open-source-only*, sem `certification/`), cobrindo dois jobs paralelos:
 1. **`build-static-release`:** `make kernel studio-native`, testes unitários no host + `gcov`/MC-DC (`>=95%` linhas, `>=85%` condições), `make clang-tidy`, `make cppcheck-oss`, `make sdk-build`, `make sdk-lint`, `validate_acrn_xml.py`, `acrn_deploy_check.py --hardware-probe`, `make release-check`, `make sbom`, `make m11-test`, checagens M17 de arquivos não listados/`*.dump`/*symlinks* e `make m18-test`.
-2. **`qemu-runtime-and-studio`:** `make qemu`, `make e2e-qemu`, `make sdk-test`, `make isolation-test`, `make m12-test`, `make m13-test`, `make m16-test` e `make m14-test` (JANA Studio v4).
+2. **`qemu-runtime-and-studio`:** `make qemu`, `make e2e-qemu`, `make sdk-test`, `make isolation-test`, `make m12-test`, `make m13-test`, `make m16-test`, `make studio-test` e `make m14-test` (JANA Studio v4).
 
 ### Checklist Local Rápido Antes de Contribuir
 ```bash

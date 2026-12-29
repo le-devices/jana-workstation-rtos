@@ -338,6 +338,7 @@ class TestM17OssCloneAndVerify(unittest.TestCase):
                 "tests/test_m14_studio_v4.py",
                 "tests/test_m16_ivshmem_bench.py",
                 "tests/test_hil_day1_and_wcet.py",
+                "tests/test_m18_ci_and_sdk_guide.py",
             ]
             if shutil.which("qemu-system-x86_64") and shutil.which("grub-mkrescue"):
                 public_suites.extend(

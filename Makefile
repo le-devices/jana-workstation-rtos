@@ -182,7 +182,7 @@ misra:
 cppcheck-oss:
 	cppcheck --enable=all --check-level=exhaustive --std=c11 --platform=unix64 --inline-suppr -D__CPPCHECK__ \
 		--suppress=missingIncludeSystem --suppress=unusedFunction --suppress=staticFunction \
-		--error-exitcode=1 -Iinclude -Iarch/x86_64 $(STATIC_SRCS)
+		--suppress=unmatchedSuppression --error-exitcode=1 -Iinclude -Iarch/x86_64 $(STATIC_SRCS)
 
 clang-tidy:
 	clang-tidy $(STATIC_SRCS) -- \
