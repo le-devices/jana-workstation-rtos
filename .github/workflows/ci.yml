@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: Apache-2.0
+name: JANA RTOS Workstation CI (Open Source)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jana-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LC_ALL: C.UTF-8
+  TZ: UTC
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  build-static-release:
+    name: Build, Host MC/DC, Static Analysis & Release Verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout public repository
+        uses: actions/checkout@v4
+
+      - name: Verify open-source boundary (certification/ absent)
+        run: test ! -d certification
+
+      - name: Install freestanding build, GCC 14 MC/DC and static analysis toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            build-essential \
+            gcc-14 \
+            clang \
+            clang-tidy \
+            cppcheck \
+            make \
+            python3 \
+            python3-yaml
+          GCC_MAJOR="$(gcc -dumpversion | cut -d. -f1)"
+          if [ "${GCC_MAJOR}" -lt 14 ]; then
+            sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 100 \
+              --slave /usr/bin/gcov gcov /usr/bin/gcov-14
+          fi
+          gcc --version
+          gcov --version
+          clang-tidy --version
+          cppcheck --version
+
+      - name: Build freestanding x86_64 ELF64 kernel and native Studio helpers
+        run: make kernel studio-native
+
+      - name: Run host unit tests with gcov line (>=95%) and MC/DC (>=85%) gates
+        run: |
+          python3 -c "import sys; sys.path.insert(0, 'scripts'); import build_and_verify as bv; log = []; bv.stage_host_tests(log); print('\n'.join(log))"
+
+      - name: Run clang-tidy static analysis on kernel/POSIX/shell/drivers
+        run: make clang-tidy
+
+      - name: Run cppcheck static analysis (open-source mode)
+        run: make cppcheck-oss
+
+      - name: Build and lint Ring 3 SDK (libjana-posix.a + examples)
+        run: |
+          make sdk-build
+          make sdk-lint
+
+      - name: Validate ACRN XML profiles and run acrn_deploy_check pre-flight
+        run: |
+          python3 scripts/validate_acrn_xml.py
+          python3 scripts/acrn_deploy_check.py --hardware-probe
+
+      - name: Build and verify public Apache-2.0 release manifest and CycloneDX 1.5 SBOM
+        run: |
+          make release-check
+          make sbom
+          make m11-test
+
+      - name: Verify unlisted-file/symlink/dump guards (M17) and CI/SDK Guide suite (M18)
+        run: |
+          python3 -m unittest \
+            tests.test_m17_oss_clone_and_verify.TestM17OssCloneAndVerify.test_01_manifest_and_sbom_reject_unlisted_public_files_and_dumps \
+            tests.test_m17_oss_clone_and_verify.TestM17OssCloneAndVerify.test_03_build_and_verify_clean_wp_and_oss_guards -v
+          make m18-test
+
+      - name: Audit zero stray .dump files
+        run: test -z "$(find . -name '*.dump' -not -path './.git/*')"
+
+  qemu-runtime-and-studio:
+    name: QEMU Runtime, SDK, Isolation, HIL/Bench & JANA Studio v4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout public repository
+        uses: actions/checkout@v4
+
+      - name: Verify open-source boundary (certification/ absent)
+        run: test ! -d certification
+
+      - name: Install QEMU, GRUB, GDB and JANA Studio v4 runtime toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            build-essential \
+            clang \
+            clang-tidy \
+            clangd \
+            cppcheck \
+            gdb \
+            grub-common \
+            grub-pc-bin \
+            grub2-common \
+            make \
+            mtools \
+            python3 \
+            qemu-system-x86 \
+            xorriso
+
+      - name: Build freestanding x86_64 ELF64 kernel and native Studio/IVSHMEM binaries
+        run: make kernel studio-native
+
+      - name: QEMU x86_64 Multiboot2 Long Mode selftest
+        run: make qemu
+
+      - name: QEMU Live End-to-End (SMP, vUART, IVSHMEM BAR2, Ring 3 ELF64, GDB)
+        run: make e2e-qemu
+
+      - name: Ring 3 SDK pipeline and 1-Click QEMU execution
+        run: make sdk-test
+
+      - name: Multi-slot #PF isolation, custom editor app and live GDB attach
+        run: make isolation-test
+
+      - name: Intel/ACRN Day-1 board audit, WCET/Jitter SDK app and CAST-32A stress harness
+        run: make m12-test
+
+      - name: Live QEMU negative ELF64 security attacks and SDK lint (open-source mode)
+        run: make m13-test
+
+      - name: Pure-C zero-fork/exec IVSHMEM benchmark (--mode bench) and CAST-32A integration
+        run: make m16-test
+
+      - name: JANA Studio v4 tests (Ring 3 Wizard, RDTSC Jitter SVG, Multi-Slot 0..3 Board, Session Report)
+        run: make m14-test
+
+      - name: Audit zero stray .dump files
+        run: test -z "$(find . -name '*.dump' -not -path './.git/*')"

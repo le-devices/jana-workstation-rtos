@@ -71,7 +71,7 @@ OBJS := \
 	$(OBJ_DIR)/smp.o \
 	$(OBJ_DIR)/idt.o
 
-.PHONY: all kernel test studio studio-native studio-test release-check evidence-bundle qemu-live e2e-qemu sdk-build sdk-test sdk-lint isolation-test sbom tql5-qual m11-test hil-audit hil-stress ivshmem-bench m12-test m13-test m14-test m16-test m17-test framac-wp framac-wp-clean framac-eva misra clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
+.PHONY: all kernel test studio studio-native studio-test release-check evidence-bundle qemu-live e2e-qemu sdk-build sdk-test sdk-lint isolation-test sbom tql5-qual m11-test hil-audit hil-stress ivshmem-bench m12-test m13-test m14-test m16-test m17-test m18-test framac-wp framac-wp-clean framac-eva misra cppcheck-oss clang-tidy cbmc qemu tlc trace verify verify-clean verify-seq clean
 
 all: kernel
 
@@ -178,6 +178,11 @@ misra:
 		--suppressions-list=certification/verification/misra/cppcheck_suppressions.txt \
 		--addon=certification/verification/misra/misra.json --error-exitcode=1 \
 		-Iinclude -Iarch/x86_64 $(STATIC_SRCS)
+
+cppcheck-oss:
+	cppcheck --enable=all --check-level=exhaustive --std=c11 --platform=unix64 --inline-suppr -D__CPPCHECK__ \
+		--suppress=missingIncludeSystem --suppress=unusedFunction --suppress=staticFunction \
+		--error-exitcode=1 -Iinclude -Iarch/x86_64 $(STATIC_SRCS)
 
 clang-tidy:
 	clang-tidy $(STATIC_SRCS) -- \
@@ -293,6 +298,9 @@ m16-test: kernel studio-native
 
 m17-test: kernel studio-native
 	$(PYTHON) -m unittest tests/test_m17_oss_clone_and_verify.py -v
+
+m18-test: kernel studio-native
+	$(PYTHON) -m unittest tests/test_m18_ci_and_sdk_guide.py -v
 
 verify:
 	$(PYTHON) scripts/build_and_verify.py

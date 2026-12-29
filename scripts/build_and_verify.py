@@ -820,6 +820,20 @@ def stage_m17_oss_clone_verify(log: list[str]) -> str | None:
     return None
 
 
+def stage_m18_ci_and_sdk_guide(log: list[str]) -> str | None:
+    t0 = time.monotonic()
+    log.append("\n=== [6q/6] GitHub Actions Open-Source CI Workflow & Ring 3 SDK Developer Guide Audit (M18) ===")
+    m18_test = REPO_ROOT / "tests" / "test_m18_ci_and_sdk_guide.py"
+    if not m18_test.exists():
+        log.append("[SKIP] Suite M18 CI/SDK Guide ausente.")
+        return None
+    run_cmd(["python3", "-m", "unittest", "tests/test_m18_ci_and_sdk_guide.py", "-v"], timeout=240, log=log)
+    log.append(
+        f"[PASS] GitHub Actions CI Workflow (.github/workflows/ci.yml) + Ring 3 SDK Developer Guide (docs/SDK_DEVELOPER_GUIDE.md) aprovado ({time.monotonic() - t0:.2f}s)."
+    )
+    return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="JANA RTOS Workstation master build & verification pipeline")
     parser.add_argument(
@@ -1010,6 +1024,14 @@ def main() -> int:
     finally:
         emit_lines(m17_log)
 
+    m18_log: list[str] = []
+    try:
+        sk_m18 = stage_m18_ci_and_sdk_guide(m18_log)
+        if sk_m18:
+            skipped.append(sk_m18)
+    finally:
+        emit_lines(m18_log)
+
     elapsed_total = time.monotonic() - t_total
     mode_desc = "sequencial" if args.sequential else "paralelo"
     wp_desc = "clean (-wp-cache none)" if args.clean_wp else f"cached ({cache_dir})"
@@ -1017,14 +1039,14 @@ def main() -> int:
     print("\n========================================================")
     if skipped:
         print(
-            f"JANA RTOS Workstation Milestone 17 (v1.9.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
+            f"JANA RTOS Workstation Milestone 18 (v1.10.0): GATES OBRIGATÓRIOS APROVADOS (com skips opcionais) "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
         print(f"Ferramentas opcionais não instaladas nesta máquina: {', '.join(skipped)}")
         print("Para habilitá-las no WSL2, execute: bash scripts/setup-wsl.sh")
     else:
         print(
-            f"JANA RTOS Workstation Milestone 17 (v1.9.0): 6/6 GATES + STUDIO v4 + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 STUDIO v4 + M16 IVSHMEM C-BENCH + M17 OSS/CLEAN-WP APROVADOS! "
+            f"JANA RTOS Workstation Milestone 18 (v1.10.0): 6/6 GATES + STUDIO v4 + RELEASE + QEMU E2E + SDK + M10 #PF/GDB + M11 DO-330/SBOM + M12 HIL/WCET + M13 SEC/LINT + M14 STUDIO v4 + M16 IVSHMEM C-BENCH + M17 OSS/CLEAN-WP + M18 CI/SDK-GUIDE APROVADOS! "
             f"({elapsed_total:.2f}s | {mode_desc} | WP {wp_desc})"
         )
     print("========================================================")
