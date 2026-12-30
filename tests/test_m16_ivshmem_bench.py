@@ -125,6 +125,7 @@ class TestM16IvshmemBench(unittest.TestCase):
                     "--suppress=missingIncludeSystem",
                     "--suppress=normalCheckLevelMaxBranches",
                     "--suppress=checkersReport",
+                    "--suppress=unmatchedSuppression",
                     "--error-exitcode=1",
                     f"-I{REPO_ROOT / 'include'}",
                     str(peer_src),
