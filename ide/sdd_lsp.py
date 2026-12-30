@@ -1048,6 +1048,16 @@ def complete_document(
     is_tla = norm_rel.endswith((".tla", ".cfg"))
     in_acsl = (not is_tla) and _is_inside_acsl(content, line, col)
 
+    # Detect struct member access early (e.g. "hm->", "st.", "g_mc_sched.core_states[0].", "hm->trace.")
+    m_mem = (
+        re.search(
+            r"([a-zA-Z_][a-zA-Z0-9_]*(?:\s*(?:\[[^\]]*\]|\.\s*[a-zA-Z_][a-zA-Z0-9_]*|->\s*[a-zA-Z_][a-zA-Z0-9_]*))*)\s*(?:->|\.)\s*([a-zA-Z0-9_]*)$",
+            left_ctx,
+        )
+        if not is_tla
+        else None
+    )
+
     # Try real clangd completion first for C/H outside ACSL comments
     if norm_rel.endswith((".c", ".h")) and not in_acsl and shutil.which("clangd"):
         res = _query_clangd_lsp_action("textDocument/completion", norm_rel, content, line, col)
@@ -1055,6 +1065,8 @@ def complete_document(
         if raw_items:
             items = []
             for it in raw_items[:50]:
+                if m_mem and it.get("kind") not in (5, 10, "5", "10", "Field", "Property"):
+                    continue
                 lbl = str(it.get("label", "")).strip()
                 if eff_low and not lbl.lower().startswith(eff_low):
                     continue
@@ -1090,11 +1102,7 @@ def complete_document(
             }
         )
 
-    # Struct member access (e.g. "hm->", "st.", "g_mc_sched.core_states[0].", "hm->trace.")
-    m_mem = re.search(
-        r"([a-zA-Z_][a-zA-Z0-9_]*(?:\s*(?:\[[^\]]*\]|\.\s*[a-zA-Z_][a-zA-Z0-9_]*|->\s*[a-zA-Z_][a-zA-Z0-9_]*))*)\s*(?:->|\.)\s*([a-zA-Z0-9_]*)$",
-        left_ctx,
-    )
+    # Struct member access fallback (reuses m_mem detected above)
     if m_mem and not is_tla:
         chain_expr = m_mem.group(1)
         mem_prefix = m_mem.group(2).lower()
