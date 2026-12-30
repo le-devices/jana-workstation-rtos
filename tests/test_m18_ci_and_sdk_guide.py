@@ -213,8 +213,26 @@ class TestM18CiAndSdkGuide(unittest.TestCase):
         for tgt in sorted(ci_make_targets):
             self.assertIn(tgt, mk_targets, msg=f"CI references nonexistent Makefile target: {tgt}")
 
-        # Ubuntu 24.04 cppcheck 2.13.0 lacks staticFunction (added in 2.17): cppcheck-oss must suppress unmatchedSuppression
+        # Ubuntu 24.04 cppcheck 2.13.0 lacks staticFunction (added in 2.17) and flags inline misra-c2012-*
+        # suppressions without --addon=misra.json: OSS-only branches must suppress unmatchedSuppression
         self.assertIn("--suppress=unmatchedSuppression", mk_src)
+        self.assertIn(
+            'EXTRA="--suppress=missingIncludeSystem --suppress=unusedFunction --suppress=unmatchedSuppression"',
+            mk_src,
+            msg="Makefile sdk-lint OSS-only branch must suppress unmatchedSuppression for cppcheck 2.13.0",
+        )
+        m13_src = (REPO_ROOT / "tests" / "test_m13_security_and_sdk_lint.py").read_text(encoding="utf-8")
+        self.assertIn(
+            '"--suppress=unmatchedSuppression"',
+            m13_src,
+            msg="test_m13_security_and_sdk_lint.py OSS-only branch must suppress unmatchedSuppression",
+        )
+        s4_src = (REPO_ROOT / "ide" / "studio_v4.py").read_text(encoding="utf-8")
+        self.assertIn(
+            '"--suppress=unmatchedSuppression"',
+            s4_src,
+            msg="ide/studio_v4.py OSS-only branch must suppress unmatchedSuppression",
+        )
 
         for script_rel in sorted(set(re.findall(r"scripts/[A-Za-z0-9_.-]+\.py", combined_runs))):
             self.assertTrue((REPO_ROOT / script_rel).is_file(), msg=f"CI references missing script: {script_rel}")

@@ -83,7 +83,7 @@ class TestM13SecurityAndSdkLint(unittest.TestCase):
             if SUPPRESSIONS_FILE.exists() and MISRA_JSON.exists():
                 base_cmd.extend([f"--suppressions-list={SUPPRESSIONS_FILE}", f"--addon={MISRA_JSON}"])
             else:
-                base_cmd.extend(["--suppress=missingIncludeSystem", "--suppress=unusedFunction"])
+                base_cmd.extend(["--suppress=missingIncludeSystem", "--suppress=unusedFunction", "--suppress=unmatchedSuppression"])
             # Check SDK library TUs together
             p_lib = subprocess.run([*base_cmd, *SDK_LIB_SRCS], cwd=str(REPO_ROOT), text=True, capture_output=True, timeout=60)
             self.assertEqual(p_lib.returncode, 0, msg=f"cppcheck SDK lib failed:\n{p_lib.stdout}\n{p_lib.stderr}")

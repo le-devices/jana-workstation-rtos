@@ -378,7 +378,7 @@ def lint_ring3_source(source_code: str, app_name: str = "wizard_app") -> dict[st
                 cmd.append(f"--addon={MISRA_JSON}")
                 cppcheck_misra_enabled = True
             else:
-                cmd.extend(["--suppress=missingIncludeSystem", "--suppress=unusedFunction"])
+                cmd.extend(["--suppress=missingIncludeSystem", "--suppress=unusedFunction", "--suppress=unmatchedSuppression"])
             cmd.append(str(src_file))
             p_cc = subprocess.run(cmd, cwd=str(REPO_ROOT), text=True, capture_output=True, timeout=60)
             cppcheck_ok = p_cc.returncode == 0

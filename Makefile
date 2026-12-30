@@ -275,7 +275,7 @@ sdk-lint:
 	if [ -f certification/verification/misra/misra.json ]; then \
 		EXTRA="--suppressions-list=certification/verification/misra/cppcheck_suppressions.txt --addon=certification/verification/misra/misra.json"; \
 	else \
-		EXTRA="--suppress=missingIncludeSystem --suppress=unusedFunction"; \
+		EXTRA="--suppress=missingIncludeSystem --suppress=unusedFunction --suppress=unmatchedSuppression"; \
 	fi; \
 	cppcheck --enable=all --check-level=exhaustive --std=c11 --platform=unix64 --inline-suppr -D__CPPCHECK__ \
 		--cppcheck-build-dir="$$tmpdir" $$EXTRA --error-exitcode=1 \

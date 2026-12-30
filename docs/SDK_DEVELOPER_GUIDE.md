@@ -111,7 +111,7 @@ O alvo `sdk-lint` no [`Makefile`](../Makefile):
 1. Cria um diretório temporário via `mktemp -d` passado a `--cppcheck-build-dir` e removido via `trap` na saída — garantindo **zero arquivos `*.dump` residuais** na árvore do repositório;
 2. Detecta automaticamente o modo de repositório:
    - **Com `certification/` presente:** executa `cppcheck --addon=certification/verification/misra/misra.json --suppressions-list=certification/verification/misra/cppcheck_suppressions.txt --error-exitcode=1`;
-   - **Modo Open-Source-Only (sem `certification/`):** ativa automaticamente `--suppress=missingIncludeSystem --suppress=unusedFunction --error-exitcode=1`;
+   - **Modo Open-Source-Only (sem `certification/`):** ativa automaticamente `--suppress=missingIncludeSystem --suppress=unusedFunction --suppress=unmatchedSuppression --error-exitcode=1` (garantindo compatibilidade com Cppcheck 2.13+ quando supressões inline `misra-c2012-*` existem sem `--addon=misra.json`);
 3. Executa `clang-tidy` usando [`.clang-tidy`](../.clang-tidy) (`WarningsAsErrors: '*'`) sobre `sdk/lib/jana_rt_crt0.c`, `sdk/lib/jana_sdk_posix.c` e todos os `sdk/examples/*/main.c`.
 
 ### 3.2 Verificando uma Aplicação Customizada via CLI ou API
@@ -121,7 +121,7 @@ Para auditar um arquivo avulso `/tmp/my_sensor_app/main.c` com os mesmos critér
 tmpdir="$(mktemp -d)"
 cppcheck --enable=all --check-level=exhaustive --std=c11 --platform=unix64 \
   --inline-suppr -D__CPPCHECK__ --cppcheck-build-dir="${tmpdir}" \
-  --suppress=missingIncludeSystem --suppress=unusedFunction --error-exitcode=1 \
+  --suppress=missingIncludeSystem --suppress=unusedFunction --suppress=unmatchedSuppression --error-exitcode=1 \
   -Isdk/include /tmp/my_sensor_app/main.c
 rm -rf "${tmpdir}"
 
