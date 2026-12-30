@@ -1265,11 +1265,15 @@ def goto_definition(rel_path: str, content: str | None = None, line: int = 1, co
                 p = pathlib.Path(unquote(urlparse(uri).path))
                 try:
                     t_rel = str(p.resolve().relative_to(REPO_ROOT.resolve())).replace("\\", "/")
+                    t_line = int(start.get("line", 0)) + 1
+                    # Skip self-location returns from clangd on unresolved snippets without #include
+                    if t_rel == norm_rel and t_line == line:
+                        continue
                     return {
                         "found": True,
                         "symbol": word,
                         "target_file": t_rel,
-                        "target_line": int(start.get("line", 0)) + 1,
+                        "target_line": t_line,
                         "target_col": int(start.get("character", 0)) + 1,
                         "provider": "clangd-lsp",
                     }
